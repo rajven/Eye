@@ -46,10 +46,12 @@ if ($config_ref{config_mode}) {
 }
 
 # Clean up empty user accounts and associated devices for dynamic users and hotspot
+# a removed account (deleted = 1) is not cleaned here: it is kept for the page of
+# the deleted accounts and for the resurrection by the old binding of its records
 db_log_verbose($dbh, 'Clearing empty records.');
 
 db_log_info($dbh, 'Clearing empty user accounts and associated devices for dynamic users and hotspot');
-my $u_sql = "SELECT * FROM user_list AS U WHERE (U.ou_id = ? OR U.ou_id = ?) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
+my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND (U.ou_id = ? OR U.ou_id = ?) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
 my @u_ref = get_records_sql($dbh, $u_sql, $default_user_ou_id, $default_hotspot_ou_id);
 foreach my $row (@u_ref) {
     db_log_info($dbh, "Remove empty dynamic user with id: $row->{id} login: $row->{login}");

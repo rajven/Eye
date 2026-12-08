@@ -63,6 +63,13 @@ if (getPOST("ApplyForAll", $page_url)) {
         $user_id = (int)$user_id_raw;
         if (!$user_id) continue;
 
+        // the group operations work with the live subscribers only: a removed account
+        // keeps his parameters untouched until the operator brings him back himself
+        $target_user = get_record($db_link, "user_list", "id = ?", [$user_id]);
+        if (empty($target_user) || (int)($target_user['deleted'] ?? 0) === 1) {
+            continue;
+        }
+
         $auth_updates = [];
         $user_updates = [];
 

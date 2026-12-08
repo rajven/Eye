@@ -1,0 +1,8 @@
+-- the dhcp log used to be bound to the address record only: the log of a subscriber
+-- could be read only by resolving his address records first. the moment of the event
+-- is the moment when the binding of the address to the account is known, so the writer
+-- stores the account id next to the auth_id, and the log of the subscriber is read
+-- by one index afterwards. the rows written before the update keep user_id = 0: the
+-- reader falls back to the auth_id of those rows (see html/admin/logs/dhcp.php)
+ALTER TABLE dhcp_log ADD COLUMN IF NOT EXISTS user_id BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_dhcp_log_user_id ON dhcp_log(user_id);

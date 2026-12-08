@@ -1790,6 +1790,21 @@ if ($table eq 'user_auth') {
 
 if ($table eq 'user_list' and $old_record->{'permanent'}) { return; }
 
+#never fully delete user account! the login of a removed subscriber stays in the base
+#with deleted = 1: the old binding of his address records (user_auth.user_id) stays
+#readable, and the resurrection brings the account back by it. the rules of the
+#automatic assignment of the removed subscriber belong to the removal itself and are
+#erased by delete_user, they never answer the request of a live address again
+if ($table eq 'user_list') {
+    my $sSQL = "UPDATE user_list SET deleted = 1 WHERE $filter_sql AND permanent = 0";
+    my $ret = do_sql($db, $sSQL, @filter_params);
+    my $changed_msg = prepare_audit_message($db, $table, $old_record, undef, $rec_id, 'delete');
+    if ($ret && defined $changed_msg && $changed_msg ne '') {
+        db_log_warning($db, $changed_msg);
+        }
+    return $ret;
+    }
+
 if ($table eq 'user_auth_alias') {
     if ($old_record->{'alias'} and $old_record->{'auth_id'} and $old_record->{'alias'}!~/\.$/) {
 	my $del_dns;

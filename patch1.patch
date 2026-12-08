@@ -1,0 +1,1512 @@
+diff --git a/docs/databases/mysql/en/create_db.sql b/docs/databases/mysql/en/create_db.sql
+index 7d0f415..db551d9 100644
+--- a/docs/databases/mysql/en/create_db.sql
++++ b/docs/databases/mysql/en/create_db.sql
+@@ -177,6 +177,7 @@ CREATE TABLE `dhcp_log` (
+   `action` varchar(10) NOT NULL,
+   `ts` DATETIME NOT NULL DEFAULT current_timestamp(),
+   `auth_id` bigint(20) UNSIGNED NOT NULL,
++  `user_id` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+   `dhcp_hostname` varchar(250) DEFAULT NULL,
+   `circuit_id` varchar(255) DEFAULT NULL,
+   `remote_id` varchar(255) DEFAULT NULL,
+@@ -889,6 +890,7 @@ ALTER TABLE `user_stats_full`
+ ALTER TABLE `connections`
+   ADD KEY `idx_connections_port_id` (`port_id`);
+ ALTER TABLE `dhcp_log`
++  ADD KEY `idx_dhcp_log_user_id` (`user_id`),
+   ADD KEY `idx_dhcp_log_ip_int_ts` (`ip_int`,`ts`);
+ ALTER TABLE `dhcp_log`
+   ADD KEY `idx_dhcp_log_mac_ts` (`mac`,`ts`);
+diff --git a/docs/databases/mysql/ru/create_db.sql b/docs/databases/mysql/ru/create_db.sql
+index 01ecd52..9fb53b8 100644
+--- a/docs/databases/mysql/ru/create_db.sql
++++ b/docs/databases/mysql/ru/create_db.sql
+@@ -177,6 +177,7 @@ CREATE TABLE `dhcp_log` (
+   `action` varchar(10) NOT NULL,
+   `ts` DATETIME NOT NULL DEFAULT current_timestamp(),
+   `auth_id` bigint(20) UNSIGNED NOT NULL,
++  `user_id` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+   `dhcp_hostname` varchar(250) DEFAULT NULL,
+   `circuit_id` varchar(255) DEFAULT NULL,
+   `remote_id` varchar(255) DEFAULT NULL,
+@@ -889,6 +890,7 @@ ALTER TABLE `user_stats_full`
+ ALTER TABLE `connections`
+   ADD KEY `idx_connections_port_id` (`port_id`);
+ ALTER TABLE `dhcp_log`
++  ADD KEY `idx_dhcp_log_user_id` (`user_id`),
+   ADD KEY `idx_dhcp_log_ip_int_ts` (`ip_int`,`ts`);
+ ALTER TABLE `dhcp_log`
+   ADD KEY `idx_dhcp_log_mac_ts` (`mac`,`ts`);
+diff --git a/docs/databases/postgres/en/create_db.sql b/docs/databases/postgres/en/create_db.sql
+index ea973a5..e285916 100644
+--- a/docs/databases/postgres/en/create_db.sql
++++ b/docs/databases/postgres/en/create_db.sql
+@@ -238,6 +238,7 @@ ip INET DEFAULT NULL,
+ action VARCHAR(10) NOT NULL,
+ ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ auth_id BIGINT NOT NULL,
++user_id BIGINT NOT NULL DEFAULT 0,
+ dhcp_hostname VARCHAR(250),
+ circuit_id VARCHAR(255),
+ remote_id VARCHAR(255),
+@@ -246,6 +247,7 @@ client_id VARCHAR(250)
+ COMMENT ON TABLE dhcp_log IS 'DHCP server transaction logs';
+ COMMENT ON COLUMN dhcp_log.action IS 'DHCP action: DISCOVER, REQUEST, ACK, NAK, RELEASE';
+ COMMENT ON COLUMN dhcp_log.circuit_id IS 'DHCP option 82 circuit ID';
++COMMENT ON COLUMN dhcp_log.user_id IS 'User account id (user_list.id) at the moment of the event';
+ 
+ -- DHCP queue
+ CREATE TABLE dhcp_queue (
+@@ -745,6 +747,7 @@ CREATE INDEX idx_device_ports_port ON device_ports(port);
+ CREATE INDEX idx_device_ports_target_port_id ON device_ports(target_port_id);
+ 
+ CREATE INDEX idx_dhcp_log_ts ON dhcp_log(ts, action);
++CREATE INDEX idx_dhcp_log_user_id ON dhcp_log(user_id);
+ CREATE INDEX idx_dhcp_queue_ts ON dhcp_queue(ts, action);
+ 
+ CREATE INDEX idx_dns_cache_dns ON dns_cache(dns, ip);
+diff --git a/docs/databases/postgres/ru/create_db.sql b/docs/databases/postgres/ru/create_db.sql
+index c646847..5ea9b46 100644
+--- a/docs/databases/postgres/ru/create_db.sql
++++ b/docs/databases/postgres/ru/create_db.sql
+@@ -237,6 +237,7 @@ ip INET DEFAULT NULL,
+ action VARCHAR(10) NOT NULL,
+ ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ auth_id BIGINT NOT NULL,
++user_id BIGINT NOT NULL DEFAULT 0,
+ dhcp_hostname VARCHAR(250),
+ circuit_id VARCHAR(255),
+ remote_id VARCHAR(255),
+@@ -245,6 +246,7 @@ client_id VARCHAR(250)
+ COMMENT ON TABLE dhcp_log IS 'Логи транзакций DHCP сервера';
+ COMMENT ON COLUMN dhcp_log.action IS 'Действие DHCP: DISCOVER, REQUEST, ACK, NAK, RELEASE';
+ COMMENT ON COLUMN dhcp_log.circuit_id IS 'DHCP опция 82 circuit ID';
++COMMENT ON COLUMN dhcp_log.user_id IS 'Идентификатор учётной записи пользователя (user_list.id) на момент события';
+ 
+ -- Очередь DHCP
+ CREATE TABLE dhcp_queue (
+@@ -745,6 +747,7 @@ CREATE INDEX idx_device_ports_port ON device_ports(port);
+ CREATE INDEX idx_device_ports_target_port_id ON device_ports(target_port_id);
+ 
+ CREATE INDEX idx_dhcp_log_ts ON dhcp_log(ts, action);
++CREATE INDEX idx_dhcp_log_user_id ON dhcp_log(user_id);
+ CREATE INDEX idx_dhcp_queue_ts ON dhcp_queue(ts, action);
+ 
+ CREATE INDEX idx_dns_cache_dns ON dns_cache(dns, ip);
+diff --git a/html/admin/iplist/deleted.php b/html/admin/iplist/deleted.php
+index 99885e6..b050f1d 100644
+--- a/html/admin/iplist/deleted.php
++++ b/html/admin/iplist/deleted.php
+@@ -2,6 +2,28 @@
+ $default_displayed = 500;
+ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/auth.php");
+ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/languages/" . HTML_LANG . ".php");
++
++// the resurrection of an address record is the inverse of the removal: the removal is
++// the right of the administrator, the resurrection is the same right
++if (getPOST("resurrect_auth") !== null) {
++    if (!acl_is_admin()) {
++        acl_denied($db_link, WEB_title_users_ips);
++    }
++
++    $ids = (array) getPOST('fid', null, []);
++    foreach ($ids as $val) {
++        $id = (int)$val;
++        if ($id > 0) {
++            // the full chain of the resurrection: the rules of the live logins, the
++            // rules of the organizational units, the old binding of the record
++            resurrect_auth_record($db_link, $id);
++        }
++    }
++
++    header("Location: " . $_SERVER["REQUEST_URI"]);
++    exit;
++}
++
+ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/header.php");
+ $default_sort='ip_int';
+ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/oufilter.php");
+@@ -16,6 +38,22 @@ $f_description = getParam('searchDescription', $page_url, '');
+ // Сохраняем в сессию
+ $_SESSION[$page_url]['description'] = $f_description;
+ 
++// the page reads the deleted address records of one subscriber as well: the page of
++// the subscriber and the page of the deleted subscribers carry the link with the id
++// of the account, the filter is read from the address of the link only
++$f_user = 0;
++if (isset($_GET['user'])) { $f_user = (int)$_GET['user']; }
++
++$f_user_info = null;
++if ($f_user > 0) {
++    $f_user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [$f_user]);
++    if (empty($f_user_info)) { $f_user = 0; }
++}
++$user_filter_sql = '';
++if (!empty($f_user_info)) {
++    $user_filter_sql = " AND user_auth.user_id = ?";
++}
++
+ $sort_table = 'user_auth';
+ $sort_url = "<a href=deleted.php?";
+ 
+@@ -44,9 +82,15 @@ if (!empty($f_description)) {
+         $params[] = "%$f_description%";
+         $params[] = "%$f_description%";
+     }
+-    $ip_list_filter = $ip_where;
++    $ip_list_filter = $subnet_filter . $ip_where;
+     }
+ 
++// the parameter of the subscriber stands in the request after the filters of the
++// subnet and of the search: the order of the parameters follows the sql
++if (!empty($user_filter_sql)) {
++    $params[] = (int)$f_user_info['id'];
++}
++
+ print_ip_submenu($page_url);
+ 
+ ?>
+@@ -61,7 +105,13 @@ print_ip_submenu($page_url);
+ </div>
+ 
+ <?php
+-$countSQL="SELECT Count(*) FROM user_auth WHERE user_auth.deleted = 1 $ip_list_filter";
++if (!empty($f_user_info)) {
++    print "<div id='msg'><b>" . WEB_cell_login . ":</b> ";
++    print_url((string)($f_user_info['login'] ?? $f_user_info['id']), '/admin/users/edituser.php?id=' . (int)$f_user_info['id']);
++    print " &nbsp<a href='deleted.php'>(x)</a></div><br>\n";
++}
++
++$countSQL="SELECT Count(*) FROM user_auth WHERE user_auth.deleted = 1 $ip_list_filter $user_filter_sql";
+ $count_records = get_single_field($db_link,$countSQL, $params);
+ $total=ceil($count_records/$displayed);
+ if ($page>$total) { $page=$total; }
+@@ -73,6 +123,8 @@ print_navigation($page_url,$page,$displayed,$count_records,$total);
+ 
+ <table class="data">
+     <tr>
++		<td align=Center><?php if (acl_is_admin()): ?><input type="checkbox" onClick="checkAll(this.checked);"><?php endif; ?></td>
++		<td align=Center><?php print WEB_cell_login; ?></td>
+         <td align=Center><?php print $sort_url . "sort=ip_int&order=$new_order>" . WEB_cell_ip . "</a>"; ?></td>
+         <td align=Center><?php print $sort_url . "sort=mac&order=$new_order>" . WEB_cell_mac . "</a>"; ?></td>
+         <td align=Center><?php print WEB_cell_description; ?></td>
+@@ -84,9 +136,9 @@ print_navigation($page_url,$page,$displayed,$count_records,$total);
+ <?php
+ 
+ $sSQL = "SELECT 
+-user_auth.id, user_auth.ip, user_auth.mac, user_auth.description, user_auth.dns_name, user_auth.dhcp_hostname, 
++user_auth.id, user_auth.user_id, user_auth.ip, user_auth.mac, user_auth.description, user_auth.dns_name, user_auth.dhcp_hostname, 
+ user_auth.dhcp_time, user_auth.last_found, user_auth.ts, user_auth.changed_time
+-FROM user_auth WHERE user_auth.deleted = 1 $ip_list_filter
++FROM user_auth WHERE user_auth.deleted = 1 $ip_list_filter $user_filter_sql
+ ORDER BY $sort_table.$sort_field $order LIMIT ? OFFSET ?";
+ 
+ $params[]=$displayed;
+@@ -95,12 +147,48 @@ $params[]=$start;
+ $users = get_records_sql($db_link,$sSQL, $params);
+ $vendor_names_map = get_mac_vendor_names_map($db_link, array_column($users, 'mac'));
+ 
++// the login of the owner of every record of the page is read by the batch helpers:
++// the record keeps the binding to the account even when the record itself is deleted
++$user_auth_map = [];
++$t_user_ids = [];
++if (!empty($users)) {
++    $row_ids = array_map('intval', array_column($users, 'id'));
++    $ph = implode(',', array_fill(0, count($row_ids), '?'));
++    $t_map = get_records_sql($db_link, "SELECT id, user_id FROM user_auth WHERE id IN ($ph)", $row_ids);
++    foreach ($t_map as $row) {
++        $user_auth_map[(int)$row['id']] = (int)$row['user_id'];
++        if ((int)$row['user_id'] > 0) { $t_user_ids[] = (int)$row['user_id']; }
++    }
++    $t_user_ids = array_values(array_unique($t_user_ids));
++}
++$user_logins_map = [];
++if (!empty($t_user_ids)) {
++    $ph = implode(',', array_fill(0, count($t_user_ids), '?'));
++    $t_logins = get_records_sql($db_link, "SELECT id, login FROM user_list WHERE id IN ($ph)", $t_user_ids);
++    foreach ($t_logins as $row) {
++        $user_logins_map[(int)$row['id']] = $row['login'];
++    }
++}
++
+ foreach ($users as $user) {
+     if (empty($user['last_found']) || is_empty_datetime($user['last_found'])) { $user['last_found'] = ''; }
+     if (empty($user['ts']) || is_empty_datetime($user['ts'])) { $user['ts'] = ''; }
+     if (empty($user['changed_time']) || is_empty_datetime($user['changed_time'])) { $user['changed_time'] = ''; }
+     print "<tr align=center>\n";
+     $cl = "data";
++    print "<td class=\"$cl\" style='padding:0'>";
++    if (acl_is_admin()) {
++        print "<input type=checkbox name=fid[] value=" . (int)$user['id'] . ">";
++    }
++    print "</td>\n";
++    // the binding of the deleted record: the login of the account he belonged to
++    $owner_id = $user_auth_map[(int)$user['id']] ?? 0;
++    $owner_login = $user_logins_map[$owner_id] ?? '';
++    if ($owner_login !== '' || $owner_id > 0) {
++        print "<td class=\"$cl\">" . esc($owner_login ?: ('id:' . $owner_id)) . "</td>\n";
++    } else {
++        print "<td class=\"$cl\">&nbsp;</td>\n";
++    }
+     $auth_display = empty($user['ip']) ? 'auth_id: ' . (int)$user['id'] : $user['ip'];
+     print "<td class=\"$cl\" >" . create_url($auth_display, '/admin/users/editauth.php?id=' . (int)$user['id']) . "</td>\n";
+     print "<td class=\"$cl\" >" . expand_mac($db_link, $user['mac'], $vendor_names_map) . "</td>\n";
+@@ -116,8 +204,15 @@ foreach ($users as $user) {
+     print "</tr>\n";
+ }
+ print "</table>\n";
++
++// the resurrection of the selected records: the chain of the assignment works the
++// same way the automatic writers keep it, the old binding is the last resort
++if (acl_is_admin() && $count_records > 0) {
++    print "<br><input type=\"submit\" onclick=\"return confirm('" . WEB_msg_apply_selected . "?')\" name=\"resurrect_auth\" value=\"" . WEB_btn_recover . "\">\n";
++}
+ print_navigation($page_url,$page,$displayed,$count_records,$total);
+ ?>
++</form>
+ <?php
+ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/footer.php");
+ ?>
+diff --git a/html/admin/logs/dhcp.php b/html/admin/logs/dhcp.php
+index e552990..898cf1b 100644
+--- a/html/admin/logs/dhcp.php
++++ b/html/admin/logs/dhcp.php
+@@ -7,9 +7,28 @@ require_once ($_SERVER['DOCUMENT_ROOT']."/inc/cidrfilter.php");
+ 
+ $f_dhcp = getPOST('dhcp_show', $page_url, 'all');
+ $f_ip   = getPOST('ip',        $page_url, '');
++$f_user = trim(getPOST('f_user', $page_url, ''));
+ 
+ $_SESSION[$page_url]['f_dhcp'] = $f_dhcp;
+ $_SESSION[$page_url]['ip']     = $f_ip;
++$_SESSION[$page_url]['f_user'] = $f_user;
++
++// the log of the subscriber: the reader names the account by his id or by his login,
++// the rows keep the binding to the account at the moment of the event, the rows
++// written before the update are read by the binding of their address record
++$f_user_info = null;
++$f_user_err = '';
++if ($f_user !== '') {
++    if (preg_match('/^\d+$/', $f_user)) {
++        $f_user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [(int)$f_user]);
++    }
++    if (empty($f_user_info)) {
++        $f_user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE LOWER(login) = LOWER(?)", [$f_user]);
++    }
++    if (empty($f_user_info)) {
++        $f_user_err = WEB_log_user_not_found;
++    }
++}
+ 
+ $dhcp_where = '';
+ $params=[ $date1, $date2 ];
+@@ -37,6 +56,12 @@ if (!empty($f_ip)) {
+         }
+     }
+ 
++if (!empty($f_user_info)) {
++    $dhcp_where .= " and (user_id = ? or auth_id in (SELECT id FROM user_auth WHERE user_id = ?))";
++    $params[] = (int)$f_user_info['id'];
++    $params[] = (int)$f_user_info['id'];
++    }
++
+ $dhcp_where .= $cidr_filter;
+ 
+ print_log_submenu($page_url);
+@@ -54,9 +79,14 @@ print_log_submenu($page_url);
+   <input type="submit" value="<?php echo WEB_btn_show; ?>">
+ <div><br>
+   <?php echo WEB_log_select_ip_mac; ?>:&nbsp<input type="text" name="ip" value="<?php echo $f_ip; ?>" />
++  <?php echo WEB_log_select_user; ?>:&nbsp<input type="text" name="f_user" value="<?php echo esc($f_user); ?>" />
+ </form>
+ 
+ <?php
++if ($f_user_err !== '') {
++    print "<div id='msg'><b>" . $f_user_err . ": " . esc($f_user) . "</b></div><br>\n";
++}
++
+ $countSQL="SELECT Count(*) FROM dhcp_log WHERE ts>=? AND ts<? $dhcp_where";
+ $count_records = get_single_field($db_link,$countSQL, $params);
+ $total=ceil($count_records/$displayed);
+@@ -72,6 +102,7 @@ print_navigation($page_url,$page,$displayed,$count_records,$total);
+     <td class="data"><b><?php echo WEB_cell_type; ?></b></td>
+     <td class="data"><b><?php echo WEB_cell_mac; ?></b></td>
+     <td class="data"><b><?php echo WEB_cell_ip; ?></b></td>
++	<td class="data"><b><?php echo WEB_cell_login; ?></b></td>
+     <td class="data"><b><?php echo WEB_cell_dhcp_hostname; ?></b></td>
+ </tr>
+ 
+@@ -84,11 +115,51 @@ $params[]=$start;
+ 
+ $userlog = get_records_sql($db_link, $sSQL, $params);
+ 
++// the login of the owner of every row of the page is read by the batch helpers:
++// the new rows carry the account id themselves, the old ones are read by the
++// binding of their address record
++$row_user_ids = [];
++$t_auth_ids = [];
++foreach ($userlog as $row) {
++    if (!empty($row['user_id'])) {
++        $row_user_ids[] = (int)$row['user_id'];
++    } elseif (!empty($row['auth_id'])) {
++        $t_auth_ids[] = (int)$row['auth_id'];
++    }
++}
++$auth_user_map = [];
++if (!empty($t_auth_ids)) {
++    $t_auth_ids = array_values(array_unique($t_auth_ids));
++    $ph = implode(',', array_fill(0, count($t_auth_ids), '?'));
++    $t_map = get_records_sql($db_link, "SELECT id, user_id FROM user_auth WHERE id IN ($ph)", $t_auth_ids);
++    foreach ($t_map as $t_row) {
++        $auth_user_map[(int)$t_row['id']] = (int)$t_row['user_id'];
++        if (!empty($t_row['user_id'])) { $row_user_ids[] = (int)$t_row['user_id']; }
++    }
++}
++$t_user_ids = array_values(array_unique($row_user_ids));
++$user_logins_map = [];
++if (!empty($t_user_ids)) {
++    $ph = implode(',', array_fill(0, count($t_user_ids), '?'));
++    $t_logins = get_records_sql($db_link, "SELECT id, login FROM user_list WHERE id IN ($ph)", $t_user_ids);
++    foreach ($t_logins as $t_row) {
++        $user_logins_map[(int)$t_row['id']] = $t_row['login'];
++    }
++}
++
+ foreach ($userlog as $row) {
+     if ($row['action'] == "old") { $row['action'] = WEB_log_dhcp_old.": "; }
+     if ($row['action'] == "add") { $row['action'] = WEB_log_dhcp_add.": "; }
+     if ($row['action'] == "del") { $row['action'] = WEB_log_dhcp_del.": "; }
+     $l_msg = $row['action'] . " " . $row['mac'] . " " . $row['ip'];
++    // the account of the row: his own column, or the binding of his address record
++    $row_login = '';
++    if (!empty($row['user_id'])) {
++        $row_login = $user_logins_map[(int)$row['user_id']] ?? '';
++    } elseif (!empty($row['auth_id'])) {
++        $owner_id = $auth_user_map[(int)$row['auth_id']] ?? 0;
++        if ($owner_id > 0) { $row_login = $user_logins_map[$owner_id] ?? ''; }
++    }
+     print "<tr align=center>\n";
+     print "<td class=\"data\">" . get_datetime_display($row['ts']) . "</td>\n";
+     print "<td class=\"data\">" . $row['action'] . "</td>\n";
+@@ -100,6 +171,14 @@ foreach ($userlog as $row) {
+     } else {
+     print "<td class=\"data\">" . esc($row['ip']) . "</td>\n"; 
+     }
++    if ($row_login !== '') {
++        $owner_id = !empty($row['user_id']) ? (int)$row['user_id'] : ($auth_user_map[(int)$row['auth_id']] ?? 0);
++        print "<td class=\"data\">";
++        print_url((string)$row_login, '/admin/users/edituser.php?id=' . (int)$owner_id);
++        print "</td>\n";
++    } else {
++        print "<td class=\"data\">&nbsp;</td>\n";
++    }
+     print "<td class=\"data\">" . esc($row['dhcp_hostname']) . "</td>\n"; 
+     print "</tr>\n";
+     }
+diff --git a/html/admin/logs/user.php b/html/admin/logs/user.php
+new file mode 100644
+index 0000000..acaea1b
+--- /dev/null
++++ b/html/admin/logs/user.php
+@@ -0,0 +1,138 @@
++<?php
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/auth.php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/languages/" . HTML_LANG . ".php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/header.php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/datetimefilter.php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/loglevelfilter.php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/logfilter.php");
++
++// the worklog of the events is bound to the address records: the log of the
++// subscriber is the log of all his address records, the live ones and the deleted
++// ones as well. the reader names the account by his id or by his login
++$f_user = trim(getPOST('f_user', $page_url, ''));
++$_SESSION[$page_url]['f_user'] = $f_user;
++
++$user_info = null;
++$user_err = '';
++if ($f_user !== '') {
++    if (preg_match('/^\d+$/', $f_user)) {
++        $user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [(int)$f_user]);
++    }
++    if (empty($user_info)) {
++        $user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE LOWER(login) = LOWER(?)", [$f_user]);
++    }
++    if (empty($user_info)) {
++        $user_err = WEB_log_user_not_found;
++    }
++}
++
++print_log_submenu($page_url);
++
++?>
++<div id="cont">
++<br>
++<form action="<?=$_SERVER['PHP_SELF']?>" method="post">
++<?php print_date_fields($date1,$date2,$date_shift); ?>
++<?php echo WEB_log_level_display; ?>:<?php print_loglevel_select('display_log_level',$display_log_level); ?>
++<?php print WEB_rows_at_page."&nbsp"; print_row_at_pages('rows',$displayed); ?>
++<input type="submit" value="<?php echo WEB_btn_show; ?>"><br><br>
++<?php echo WEB_log_select_user; ?>:<input name="f_user" value="<?php echo esc($f_user); ?>" />
++<?php echo WEB_log_filter_source; ?>:<input name="customer" value="<?php echo esc($fcustomer); ?>" />
++<?php echo WEB_log_message; ?>:<input name="message" value="<?php echo esc($fmessage); ?>" />
++</form>
++
++<?php
++
++if ($user_err !== '') {
++    print "<div id='msg'><b>" . $user_err . ": " . esc($f_user) . "</b></div><br>\n";
++}
++
++if (!empty($user_info)) {
++    print "<div><b>" . WEB_cell_login . ":</b> ";
++    print_url((string)($user_info['login'] ?: ('id:' . (int)$user_info['id'])), '/admin/users/edituser.php?id=' . (int)$user_info['id']);
++    if (!empty($user_info['description'])) { print " (" . esc($user_info['description']) . ")"; }
++    if (!empty($user_info['deleted'])) { print " — " . WEB_msg_user_is_deleted; }
++    print "</div><br>\n";
++
++    $params = [$date1, $date2];
++    $log_filter_parts = [];
++
++    // Уровень логирования
++    if ($display_log_level == L_ERROR) {
++        $log_filter_parts[] = "level = ?";
++        $params[] = L_ERROR;
++    } elseif ($display_log_level == L_WARNING) {
++        $log_filter_parts[] = "level <= ?";
++        $params[] = L_WARNING;
++    } elseif ($display_log_level == L_INFO) {
++        $log_filter_parts[] = "level <= ?";
++        $params[] = L_INFO;
++    } elseif ($display_log_level == L_VERBOSE) {
++        $log_filter_parts[] = "level <= ?";
++        $params[] = L_VERBOSE;
++    }
++    // L_DEBUG — ничего не добавляем (все уровни)
++
++    // the events of the subscriber: the worklog of every address record he owns,
++    // the binding of a deleted record to the account is kept as well
++    $log_filter_parts[] = "auth_id IN (SELECT id FROM user_auth WHERE user_id = ?)";
++    $params[] = (int)$user_info['id'];
++
++    if (!empty($fcustomer)) {
++        $log_filter_parts[] = "customer LIKE ?";
++        $params[] = '%' . $fcustomer . '%';
++    }
++    if (!empty($fmessage)) {
++        $log_filter_parts[] = "message LIKE ?";
++        $params[] = '%' . $fmessage . '%';
++    }
++
++    // Собираем фильтр
++    $log_filter = ' AND ' . implode(' AND ', $log_filter_parts);
++
++    $countSQL = "SELECT COUNT(*) FROM worklog WHERE ts >= ? AND ts < ?" . $log_filter;
++    $count_records = get_single_field($db_link, $countSQL, $params);
++
++    $total=ceil($count_records/$displayed);
++    if ($page>$total) { $page=$total; }
++    if ($page<1) { $page=1; }
++    $start = ($page * $displayed) - $displayed;
++    print_navigation($page_url,$page,$displayed,$count_records,$total);
++    #speedup paging
++    $sSQL = "SELECT ts,customer,message,level FROM worklog as S JOIN (SELECT id FROM worklog WHERE ts>=? AND ts<? $log_filter 
++ORDER BY id DESC 
++LIMIT ? OFFSET ?) AS I ON S.id = I.id";
++
++    $params[]=$displayed;
++    $params[]=$start;
++
++    $userlog = get_records_sql($db_link, $sSQL, $params);
++
++?>
++<br>
++<table class="data" width="90%">
++	<tr align="center">
++		<td class="data" width=150><b><?php echo WEB_log_time; ?></b></td>
++		<td class="data"><b><?php echo WEB_log_manager; ?></b></td>
++		<td class="data"><b><?php echo WEB_log_level; ?></b></td>
++		<td class="data"><b><?php echo WEB_log_event; ?></b></td>
++	</tr>
++<?php
++    foreach ($userlog as $row) {
++        print "<tr align=center>\n";
++        print "<td class=\"data\">" . get_datetime_display($row['ts']) . "</td>\n";
++        print "<td class=\"data\">" . $row['customer'] . "</td>\n";
++        $msg_level = 'INFO';
++        if ($row['level'] == L_ERROR) { $msg_level='ERROR'; }
++        if ($row['level'] == L_DEBUG) { $msg_level='DEBUG'; }
++        if ($row['level'] == L_VERBOSE) { $msg_level='VERBOSE'; }
++        print "<td class=\"data\">" . $msg_level . "</td>\n";
++        $print_msg = expand_log_str($db_link, $row['message']);
++        print "<td class=\"data\" align=left>" . $print_msg . "</td>\n";
++        print "</tr>\n";
++    }
++    print "</table>\n";
++    print_navigation($page_url,$page,$displayed,$count_records,$total);
++}
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/footer.php");
++?>
+diff --git a/html/admin/users/deleted.php b/html/admin/users/deleted.php
+new file mode 100644
+index 0000000..7be4cd7
+--- /dev/null
++++ b/html/admin/users/deleted.php
+@@ -0,0 +1,186 @@
++<?php
++$default_displayed = 500;
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/auth.php");
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/languages/" . HTML_LANG . ".php");
++$default_sort='id';
++$default_order='DESC';
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/sortfilter.php");
++
++// the resurrection of a subscriber is the inverse of the removal: the removal is the
++// right of the administrator, the resurrection is the same right, the operator has no
++// field of user_list beyond the description and the login
++if (getPOST("resurrect_user") !== null) {
++    if (!acl_is_admin()) {
++        acl_denied($db_link, WEB_title_users);
++    }
++
++    $ids = (array) getPOST('fid', null, []);
++    foreach ($ids as $val) {
++        $id = (int)$val;
++        if ($id <= 0) { continue; }
++
++        // a live account does not come back, there is nothing to do for him
++        $user_info = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [$id]);
++        if (empty($user_info) || empty($user_info['deleted'])) { continue; }
++
++        // the unit of the last deleted address of the account answers where he
++        // belongs now: the parameters of the access are reset to the defaults of
++        // that unit, the old rules of the account stay erased
++        $ou_id = 0;
++        $last_auth = get_record_sql($db_link,
++            "SELECT ip, mac, dhcp_hostname FROM user_auth WHERE deleted = 1 AND user_id = ? AND ip IS NOT NULL ORDER BY id DESC LIMIT 1",
++            [$id]
++        );
++        if (!empty($last_auth) && !empty($last_auth['ip'])) {
++            $rule_info = get_new_user_id($db_link, $last_auth['ip'], $last_auth['mac'] ?? '', $last_auth['dhcp_hostname'] ?? '');
++            $ou_id = (int)($rule_info['ou_id'] ?? 0);
++        }
++        resurrect_user($db_link, $id, $ou_id);
++    }
++
++    header("Location: " . $_SERVER["REQUEST_URI"]);
++    exit;
++}
++
++$f_search_str = trim(getPOST('search_str', $page_url, ''));
++$_SESSION[$page_url]['search_str'] = $f_search_str;
++$f_search = replaceSpecialChars($f_search_str);
++
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/header.php");
++?>
++<div id="cont">
++<form name="def" action="deleted.php" method="post">
++<br>
++<div>
++        <?php echo WEB_ips_search_full; ?>: &nbsp <input type=text name=search_str value="<?php print esc($f_search_str); ?>">
++        <?php print WEB_rows_at_page."&nbsp"; print_row_at_pages('rows',$displayed); ?>
++        <input id="btn_filter" name="btn_filter" type="submit" value="<?php echo WEB_btn_show; ?>">
++</div>
++
++<?php
++
++$params = [];
++$conditions = ["deleted = 1"];
++
++if (isset($f_search_str) && strlen($f_search_str) > 0) {
++    $search_pattern = '%' . $f_search . '%';
++    $conditions[] = "(login LIKE ? OR description LIKE ?)";
++    $params[] = $search_pattern;
++    $params[] = $search_pattern;
++}
++
++$whereClause = ' WHERE ' . implode(' AND ', $conditions);
++
++// the fields of the sort are on the white list: the request of the reader never
++// writes its own sql
++$allowed_sort_fields = ['id', 'login', 'description', 'ts'];
++
++$sort_field = in_array($sort_field, $allowed_sort_fields, true) ? $sort_field : 'id';
++$order = in_array(strtoupper($order), $allowed_order, true) ? strtoupper($order) : 'DESC';
++$sort_url = "<a href=/admin/users/deleted.php?";
++
++$countSQL = "SELECT COUNT(*) FROM user_list $whereClause";
++$count_records = (int)get_single_field($db_link, $countSQL, $params);
++
++$total=ceil($count_records/$displayed);
++if ($page>$total) { $page=$total; }
++if ($page<1) { $page=1; }
++$start = ($page * $displayed) - $displayed;
++print_navigation($page_url,$page,$displayed,$count_records,$total);
++
++$limit = (int)$displayed;
++$offset = (int)$start;
++$dataParams = array_merge($params, [$limit, $offset]);
++
++$sSQL = "
++    SELECT *
++    FROM user_list U
++    $whereClause
++    ORDER BY $sort_field $order
++    LIMIT ? OFFSET ?
++";
++
++$users = get_records_sql($db_link, $sSQL, $dataParams);
++
++// the counters of the deleted address records and the names of the units are read
++// by the batch helpers for the whole page at once, as the list of the live
++// subscribers does
++$user_ids = array_map('intval', array_column($users, 'id'));
++$deleted_auth_counts_map = [];
++if (!empty($user_ids)) {
++    $ph = implode(',', array_fill(0, count($user_ids), '?'));
++    $t_map = get_records_sql($db_link,
++        "SELECT user_id, COUNT(*) AS cnt FROM user_auth WHERE deleted = 1 AND user_id IN ($ph) GROUP BY user_id",
++        $user_ids
++    );
++    foreach ($t_map as $row) {
++        $deleted_auth_counts_map[(int)$row['user_id']] = (int)$row['cnt'];
++    }
++}
++$ou_names_map = get_ou_names_map($db_link, array_column($users, 'ou_id'));
++
++?>
++
++<br>
++<?php if (acl_is_admin()): ?>
++<input type="submit" onclick="return confirm('<?php echo WEB_msg_apply_selected; ?>?')" name="resurrect_user" value="<?php echo WEB_btn_recover; ?>">
++<?php endif; ?>
++
++<table class="data">
++<tr align="center">
++<td><?php if (acl_is_admin()): ?><input type="checkbox" onClick="checkAll(this.checked);"><?php endif; ?></td>
++<td><b><?php print $sort_url . "sort=id&order=$new_order>id</a>"; ?></b></td>
++<td><b><?php print $sort_url . "sort=login&order=$new_order>" . WEB_cell_login . "</a>"; ?></b></td>
++<td><b><?php print $sort_url . "sort=description&order=$new_order>" . WEB_cell_description . "</a>"; ?></b></td>
++<td><b><?php print WEB_cell_ou; ?></b></td>
++<td><b><?php print WEB_submenu_deleted; ?></b></td>
++<td><b><?php print $sort_url . "sort=ts&order=$new_order>" . WEB_cell_created . "</a>"; ?></b></td>
++</tr>
++<?php
++
++foreach ($users as $row) {
++    $cl = "data";
++    print "<tr align=center>\n";
++    print "<td class=\"$cl\" style='padding:0'>";
++    if (acl_is_admin()) {
++        print "<input type=checkbox name=fid[] value=" . (int)$row['id'] . ">";
++    }
++    print "</td>\n";
++    print "<td class=\"$cl\">" . (int)$row['id'] . "</td>\n";
++    if (empty($row['login'])) { $row['login'] = $row['id']; }
++    print "<td class=\"$cl\" align=left>";
++    print_url((string)$row['login'], 'edituser.php?id=' . (int)$row['id']);
++    print "</td>\n";
++    print "<td class=\"$cl\">" . esc($row['description']) . "</td>\n";
++    print "<td class=\"$cl\">" . esc($ou_names_map[(int)$row['ou_id']] ?? '') . "</td>\n";
++    // the deleted address records of the account: the page of the deleted addresses
++    // reads the subscriber and carries the button of the resurrection of the records
++    $auth_count = $deleted_auth_counts_map[(int)$row['id']] ?? 0;
++    print "<td class=\"$cl\" align=center>";
++    if ($auth_count > 0) {
++        print_url((string)$auth_count, '/admin/iplist/deleted.php?user=' . (int)$row['id']);
++    } else {
++        print "0";
++    }
++    print "</td>\n";
++    print "<td class=\"$cl\">" . $row['ts'] . "</td>\n";
++    print "</tr>\n";
++}
++?>
++</table>
++
++<?php
++print_navigation($page_url,$page,$displayed,$count_records,$total);
++?>
++
++</form>
++<table class="data">
++<tr>
++<td colspan = 3><?php echo WEB_users_deleted_hint; ?></td>
++</tr>
++</table>
++
++</div>
++<?php
++require_once ($_SERVER['DOCUMENT_ROOT']."/inc/footer.php");
++?>
+diff --git a/html/admin/users/edituser.php b/html/admin/users/edituser.php
+index c031eb2..1fc2338 100644
+--- a/html/admin/users/edituser.php
++++ b/html/admin/users/edituser.php
+@@ -16,6 +16,33 @@ if (empty($user_info)) {
+     exit;
+ }
+ 
++// === ВОСКРЕШЕНИЕ УДАЛЁННОГО ПОЛЬЗОВАТЕЛЯ ======================================
++// the record of a removed subscriber is kept in the base: the operator brings the
++// account back himself, the unit of the last deleted address of the account answers
++// where he belongs now, the parameters of the access are reset to the defaults of
++// that unit, the old rules of the account stay erased
++if (getPOST("resurrect_user") !== null) {
++    if (!acl_is_admin()) {
++        acl_denied($db_link, WEB_title_users);
++    }
++
++    if (!empty($user_info['deleted'])) {
++        $ou_id = 0;
++        $last_auth = get_record_sql($db_link,
++            "SELECT ip, mac, dhcp_hostname FROM user_auth WHERE deleted = 1 AND user_id = ? AND ip IS NOT NULL ORDER BY id DESC LIMIT 1",
++            [$id]
++        );
++        if (!empty($last_auth) && !empty($last_auth['ip'])) {
++            $rule_info = get_new_user_id($db_link, $last_auth['ip'], $last_auth['mac'] ?? '', $last_auth['dhcp_hostname'] ?? '');
++            $ou_id = (int)($rule_info['ou_id'] ?? 0);
++        }
++        resurrect_user($db_link, $id, $ou_id);
++    }
++
++    header("Location: " . $_SERVER["REQUEST_URI"]);
++    exit;
++}
++
+ // === РЕДАКТИРОВАНИЕ ПОЛЬЗОВАТЕЛЯ ===============================================
+ if (getPOST("edituser") !== null) {
+     $new = [];
+@@ -321,6 +348,17 @@ require_once($_SERVER["DOCUMENT_ROOT"] . "/inc/header.php");
+     ?>
+     <form name="def" action="edituser.php?id=<?php echo $id; ?>" method="post">
+         <input type="hidden" name="id" value=<?php echo $id; ?>>
++        <?php
++        // the account is the removed one: the record is kept in the base and comes
++        // back by the button, the rules of the automatic assignment stay erased
++        if (!empty($user_info['deleted'])) {
++            print "<div id='msg'><b>" . WEB_msg_user_is_deleted . "</b> ";
++            if (acl_is_admin()) {
++                print "<input type=\"submit\" onclick=\"return confirm('" . WEB_msg_apply_selected . "?')\" name=\"resurrect_user\" value=\"" . WEB_btn_recover . "\">";
++            }
++            print "</div><br>\n";
++        }
++        ?>
+         <table class="data">
+             <tr>
+                 <td colspan=2><?php print WEB_cell_login; ?></td>
+@@ -410,6 +448,17 @@ require_once($_SERVER["DOCUMENT_ROOT"] . "/inc/header.php");
+         ?>
+ 
+         <br><b><?php echo WEB_user_ip_list; ?></b><br>
++        <?php
++        // the deleted address records of the subscriber keep their binding to the
++        // account: the page of the deleted addresses reads the subscriber and
++        // carries the button of the resurrection of the records
++        $deleted_auth_count = (int)get_count_records($db_link, "user_auth", "deleted = 1 AND user_id = ?", [$id]);
++        if ($deleted_auth_count > 0) {
++            print "<div><b>" . WEB_submenu_deleted . ":</b> ";
++            print_url((string)$deleted_auth_count, '/admin/iplist/deleted.php?user=' . (int)$id);
++            print "</div>";
++        }
++        ?>
+         <table class="data">
+             <tr>
+                 <td class="data"><?php echo WEB_user_add_ip; ?>:&nbsp<input type=text name=newip value=""></td>
+diff --git a/html/admin/users/index.php b/html/admin/users/index.php
+index 8cca1fd..914aaba 100644
+--- a/html/admin/users/index.php
++++ b/html/admin/users/index.php
+@@ -118,6 +118,13 @@ function blockForm(formId) {
+   <?php endif; ?>
+ </form>
+ 
++<?php // the removed subscribers keep their records in the base: the list of them
++      // carries the button of the resurrection ?>
++<div>
++  <a class="mainButton" href="deleted.php"><?php print WEB_submenu_users_deleted; ?></a>
++</div>
++<br>
++
+ <br>
+ <?php if (acl_can_edit()): ?>
+ <a class="mainButton" href="#eye-mass"><?php print WEB_btn_apply_selected; ?></a>
+diff --git a/html/inc/common.php b/html/inc/common.php
+index 199b2e2..7aa6bc1 100644
+--- a/html/inc/common.php
++++ b/html/inc/common.php
+@@ -1416,6 +1416,7 @@ function print_log_submenu($current_page)
+     print "<div id='submenu'>\n";
+     print_submenu_url(WEB_submenu_dhcp_log, '/admin/logs/dhcp.php', $current_page, 0);
+     print_submenu_url(WEB_submenu_work_log, '/admin/logs/index.php', $current_page, 0);
++    print_submenu_url(WEB_submenu_user_log, '/admin/logs/user.php', $current_page, 0);
+     print_submenu_url(WEB_submenu_mac_history, '/admin/logs/mac.php', $current_page, 0);
+     print_submenu_url(WEB_submenu_ip_history, '/admin/logs/ip.php', $current_page, 0);
+     print_submenu_url(WEB_submenu_mac_unknown, '/admin/logs/unknown.php', $current_page, 0);
+@@ -3437,6 +3438,168 @@ function new_auth($db, $ip, $mac, $user_id)
+     return $resurrection_id;
+ }
+ 
++// the last deleted record of this address carries the old binding: the account the
++// address belonged to when it was removed. the account itself must be the removed
++// one, a permanent account is never removed at all, and a live login keeps his own
++// rules, the binding of the record says nothing about them
++function find_deleted_auth_user($db, $ip_aton, $mac)
++{
++    if (empty($ip_aton)) {
++        return 0;
++    }
++
++    if (!empty($mac)) {
++        $row = get_record_sql($db,
++            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND mac = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
++            [$ip_aton, $mac]
++        );
++    } else {
++        $row = get_record_sql($db,
++            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
++            [$ip_aton]
++        );
++    }
++
++    if (empty($row) || empty($row['user_id'])) {
++        return 0;
++    }
++
++    $user = get_record_sql($db,
++        "SELECT id FROM user_list WHERE id = ? AND deleted = 1 AND permanent = 0",
++        [(int)$row['user_id']]
++    );
++    if (empty($user) || empty($user['id'])) {
++        return 0;
++    }
++
++    return (int)$row['user_id'];
++}
++
++// the account comes back: deleted = 0, the organizational unit is the one the address
++// belongs to now, the parameters of the access are reset to the defaults of that unit.
++// the rules of the account are not restored: they were erased at the removal on purpose
++function resurrect_user($db, $user_id, $ou_id = 0)
++{
++    $user_id = (int)$user_id;
++    if ($user_id <= 0) {
++        return 0;
++    }
++
++    $user = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", [$user_id]);
++    if (empty($user)) {
++        return 0;
++    }
++
++    // the unit of the ip is the one the rules of the request already answered for,
++    // the own unit of the account is the fallback when the caller has no address
++    $ou_id = (int)$ou_id;
++    if ($ou_id <= 0) {
++        $ou_id = (int)($user['ou_id'] ?? 0);
++    }
++
++    $update = [
++        'deleted'     => 0,
++        'ou_id'       => $ou_id,
++        'blocked'     => 0,
++        'day_quota'   => 0,
++        'month_quota' => 0,
++    ];
++
++    $ou_info = $ou_id > 0 ? get_record_sql($db, "SELECT * FROM ou WHERE id = ?", [$ou_id]) : null;
++    if (!empty($ou_info)) {
++        $update['enabled']         = (int)$ou_info['enabled'];
++        $update['queue_id']        = (int)$ou_info['queue_id'];
++        $update['filter_group_id'] = (int)$ou_info['filter_group_id'];
++    } else {
++        $update['enabled']         = 0;
++        $update['queue_id']        = 0;
++        $update['filter_group_id'] = 0;
++    }
++
++    $ret = update_record($db, "user_list", "id = ?", $update, [$user_id]);
++
++    $login = $user['login'] ?? '';
++    LOG_INFO($db, "Resurrected user id: $user_id login: $login. Access parameters are reset to the defaults of ou_id: $ou_id");
++
++    return $ret ? $user_id : 0;
++}
++
++// the full chain of the resurrection of a deleted address record, the same order the
++// automatic writers keep: the rules of the live logins first, then the rules of the
++// organizational units (the defaults of the unit which owns the ip), and only when no
++// login is found by the rules the old binding of the record is read. the old rules of
++// the account are never restored: they were erased at the removal on purpose
++function resurrect_auth_record($db, $auth_id)
++{
++    $auth_id = (int)$auth_id;
++    if ($auth_id <= 0) {
++        return 0;
++    }
++
++    $record = get_record_sql($db, "SELECT * FROM user_auth WHERE id = ?", [$auth_id]);
++    if (empty($record) || empty($record['deleted'])) {
++        return 0;
++    }
++
++    $ip = $record['ip'] ?? '';
++    $ip_aton = (int)($record['ip_int'] ?? 0);
++    $mac = $record['mac'] ?? '';
++
++    $new_user_info = get_new_user_id($db, $ip, $mac, $record['dhcp_hostname'] ?? '');
++    $new_user_id = (int)($new_user_info['user_id'] ?? 0);
++
++    if (empty($new_user_id)) {
++        $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
++        if (!empty($old_user_id)) {
++            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info['ou_id'] ?? 0);
++        }
++    }
++
++    if (empty($new_user_id)) {
++        $new_user_id = new_user($db, $new_user_info);
++    }
++
++    if (empty($new_user_id)) {
++        return 0;
++    }
++
++    // the parameters of the access come from the account, the record comes back alive
++    $auth = [
++        'deleted' => 0,
++        'changed' => 1,
++        'user_id' => (int)$new_user_id,
++    ];
++    $auth = apply_auth_rule($db, $auth, $new_user_id);
++
++    // a record of a dynamic unit keeps its lifetime: a stale end_life would be erased
++    // by the next cleanup pass at once
++    $user_rec = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", [(int)$new_user_id]);
++    if (!empty($user_rec) && !empty($user_rec['ou_id'])) {
++        $ou_info = get_record_sql($db, "SELECT * FROM ou WHERE id = ?", [(int)$user_rec['ou_id']]);
++        if (!empty($ou_info) && !empty($ou_info['dynamic'])) {
++            $life_duration = (float)($ou_info['life_duration'] ?? 24);
++            $hours = (int)$life_duration;
++            $minutes = (int)(($life_duration - $hours) * 60);
++            $auth['dynamic'] = 1;
++
++            // the lifetime is counted from the moment of the resurrection
++            $end_life_dt = new DateTime('now');
++            $end_life_dt->modify("+$hours hours $minutes minutes");
++            $auth['end_life'] = $end_life_dt->format('Y-m-d H:i:s');
++        }
++    }
++
++    $ret = update_record($db, "user_auth", "id = ?", $auth, [$auth_id]);
++    if (empty($ret)) {
++        return 0;
++    }
++
++    $msg = "Resurrected auth_id: $auth_id with ip: $ip mac: $mac. Bound to user_id: $new_user_id";
++    LOG_WARNING($db, $msg, $auth_id);
++
++    return $auth_id;
++}
++
+ function resurrection_auth($db, $ip_record)
+ {
+     if (empty($ip_record) || empty($ip_record['ip'])) {
+@@ -3528,12 +3691,24 @@ function resurrection_auth($db, $ip_record)
+     }
+     
+     // Создаём/находим пользователя
++    // the chain of the assignment: the rules of the live logins answer first, then the
++    // rules of the organizational units (the defaults of the unit which owns the ip),
++    // and only when no login is found by the rules the old binding of the deleted
++    // records of this address is read: the account comes back, its access parameters
++    // are reset to the defaults of the unit the address belongs to now. the old rules
++    // of the account are never restored: they were erased at the removal on purpose
+     $new_user_info = get_new_user_id($db, $ip, $mac, $dhcp_hostname);
+     $new_user_id = null;
+     
+     if (!empty($new_user_info['user_id'])) {
+         $new_user_id = $new_user_info['user_id'];
+     }
++    if (empty($new_user_id)) {
++        $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
++        if (!empty($old_user_id)) {
++            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info['ou_id'] ?? 0);
++        }
++    }
+     if (empty($new_user_id)) {
+         $new_user_id = new_user($db, $new_user_info);
+     }
+@@ -4674,11 +4849,15 @@ function get_new_user_id($db, $ip, $mac, $hostname)
+     }
+     
+     // === Правила для пользователей ===
++    // only the rules of the live logins answer the request: the rules of a removed
++    // subscriber are erased at the removal itself, the check keeps a stale row of
++    // the rules from binding a live address to a dead login
+     
+     // IP правила (rule_type = 1)
+     if (!empty($ip)) {
+         $t_rules = get_records_sql($db, 
+-            "SELECT * FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT * FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         foreach ($t_rules as $row) {
+             if (!empty($row['rule']) && is_subnet_aton($row['rule'], $ip_aton)) {
+@@ -4692,7 +4871,8 @@ function get_new_user_id($db, $ip, $mac, $hostname)
+     if (!empty($mac)) {
+         $mac_simplified = mac_simplify($mac);
+         $mac_rules = get_records_sql($db,
+-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         foreach ($mac_rules as $row) {
+             if (!empty($row['rule'])) {
+@@ -4709,7 +4889,8 @@ function get_new_user_id($db, $ip, $mac, $hostname)
+     // Hostname правила (rule_type = 3)
+     if (!empty($hostname)) {
+         $hostname_rules = get_records_sql($db,
+-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         foreach ($hostname_rules as $row) {
+             $rule = trim($row['rule']);
+diff --git a/html/inc/languages/english.php b/html/inc/languages/english.php
+index c026634..4acc345 100644
+--- a/html/inc/languages/english.php
++++ b/html/inc/languages/english.php
+@@ -128,6 +128,13 @@ define("WEB_select_item_allow","Allow");
+ /* submenu */
+ define("WEB_submenu_dhcp_log","dhcp Log");
+ define("WEB_submenu_work_log","Work Log");
++
++define("WEB_submenu_user_log","User Log");
++define("WEB_submenu_users_deleted","Deleted users");
++define("WEB_log_select_user","user (id or login)");
++define("WEB_log_user_not_found","User not found");
++define("WEB_msg_user_is_deleted","The subscriber is deleted, the record is kept in the base.");
++define("WEB_users_deleted_hint","The removed subscribers keep their records in the base. The resurrection brings the account back: the organizational unit is the one his last deleted address belongs to, the parameters of the access are reset to the defaults of that unit, the rules of the automatic assignment stay erased.");
+ define("WEB_submenu_mac_history","Mac Adventures");
+ define("WEB_submenu_ip_history","ip Address History");
+ define("WEB_submenu_mac_unknown", "Unknown");
+diff --git a/html/inc/languages/russian.php b/html/inc/languages/russian.php
+index 77abd24..b009f2f 100644
+--- a/html/inc/languages/russian.php
++++ b/html/inc/languages/russian.php
+@@ -128,6 +128,13 @@ define("WEB_select_item_allow","Разрешить");
+ /* submenu */
+ define("WEB_submenu_dhcp_log","Журнал dhcp");
+ define("WEB_submenu_work_log","Журнал работы");
++
++define("WEB_submenu_user_log","Лог пользователя");
++define("WEB_submenu_users_deleted","Удалённые пользователи");
++define("WEB_log_select_user","пользователь (id или логин)");
++define("WEB_log_user_not_found","Пользователь не найден");
++define("WEB_msg_user_is_deleted","Подписчик удалён, запись сохранена в базе.");
++define("WEB_users_deleted_hint","Удалённые подписчики сохраняют свои записи в базе. Воскрешение возвращает учётную запись: подразделением становится то, к которому относится его последний удалённый адрес, параметры доступа сбрасываются на значения этого подразделения по умолчанию, правила автоназначения не восстанавливаются.");
+ define("WEB_submenu_mac_history","Приключения маков");
+ define("WEB_submenu_ip_history","История ip-адресов");
+ define("WEB_submenu_mac_unknown","Неизвестные");
+diff --git a/html/inc/sql.php b/html/inc/sql.php
+index 22d5f4d..113bdda 100644
+--- a/html/inc/sql.php
++++ b/html/inc/sql.php
+@@ -1300,6 +1300,18 @@ function delete_record($db, $table, $filter, $filter_params = [])
+         }
+ 
+ 
++    //never fully delete user account! the login of a removed subscriber stays in the
++    //base with deleted = 1: the old binding of his address records (user_auth.user_id)
++    //stays readable, and the resurrection brings the account back by it. the rules of
++    //the automatic assignment of the removed subscriber belong to the removal itself
++    //and are erased by delete_user, they never answer the request of a live address again
++    if ($table === 'user_list') {
++        update_record($db, $table, "$filter AND permanent = 0", [ 'deleted'=>1 ], $filter_params);
++        LOG_WARNING($db, $changed_msg);
++        return $old_record;
++        }
++
++
+     //remove aliases
+     if ($table === 'user_auth_alias') {
+         //dns
+diff --git a/html/utils/user_apply.php b/html/utils/user_apply.php
+index ae31223..8755018 100644
+--- a/html/utils/user_apply.php
++++ b/html/utils/user_apply.php
+@@ -63,6 +63,13 @@ if (getPOST("ApplyForAll", $page_url)) {
+         $user_id = (int)$user_id_raw;
+         if (!$user_id) continue;
+ 
++        // the group operations work with the live subscribers only: a removed account
++        // keeps his parameters untouched until the operator brings him back himself
++        $target_user = get_record($db_link, "user_list", "id = ?", [$user_id]);
++        if (empty($target_user) || (int)($target_user['deleted'] ?? 0) === 1) {
++            continue;
++        }
++
+         $auth_updates = [];
+         $user_updates = [];
+ 
+diff --git a/scripts/eyelib/common.pm b/scripts/eyelib/common.pm
+index 5142990..2ad2d4b 100644
+--- a/scripts/eyelib/common.pm
++++ b/scripts/eyelib/common.pm
+@@ -38,6 +38,7 @@ delete_dns_hostname
+ delete_dns_ptr
+ delete_user
+ delete_user_auth
++find_deleted_auth_user
+ find_mac_in_subnet
+ get_default_ou
+ get_device_by_ip
+@@ -57,6 +58,7 @@ process_dhcp_request
+ recalc_quotes
+ record_to_txt
+ resurrection_auth
++resurrect_user
+ set_changed
+ set_lock_discovery
+ unbind_ports
+@@ -269,9 +271,13 @@ sub get_new_user_id {
+         }
+ 
+     # --- Поиск user_id по IP/MAC/hostname ---
++    # only the rules of the live logins answer the request: the rules of a removed
++    # subscriber are erased at the removal itself, the check keeps a stale row of
++    # the rules from binding a live address to a dead login
+     if (defined $ip && $ip) {
+         my @rules = get_records_sql($db,
+-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         my $pat = Net::Patricia->new;
+         foreach my $r (@rules) {
+@@ -286,7 +292,8 @@ sub get_new_user_id {
+ 
+     if (defined $mac && $mac) {
+         my @rules = get_records_sql($db,
+-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         my $mac_clean = mac_simplify($mac); 
+         foreach my $r (@rules) {
+@@ -308,7 +315,8 @@ sub get_new_user_id {
+ 
+     if (defined $hostname && $hostname) {
+         my @rules = get_records_sql($db,
+-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
++            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
++            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
+         );
+         foreach my $r (@rules) {
+             next unless defined $r->{rule};
+@@ -1300,6 +1308,90 @@ sub get_creation_method {
+ 
+ #---------------------------------------------------------------------------------------------------------------
+ 
++sub find_deleted_auth_user {
++    my ($db, $ip_aton, $mac) = @_;
++    return 0 unless $db && defined $ip_aton && $ip_aton > 0;
++
++    # the last deleted record of this address carries the old binding: the account
++    # the address belonged to when it was removed
++    my $row;
++    if (defined $mac && $mac ne '') {
++        $row = get_record_sql($db,
++            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND mac = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
++            $ip_aton, $mac
++        );
++    } else {
++        $row = get_record_sql($db,
++            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
++            $ip_aton
++        );
++    }
++
++    return 0 unless $row && $row->{user_id};
++
++    # the account itself must be the removed one, and a permanent account is never
++    # removed at all: a live login keeps his own rules, the binding of the record
++    # says nothing about them
++    my $user = get_record_sql($db,
++        "SELECT id FROM user_list WHERE id = ? AND deleted = 1 AND permanent = 0",
++        $row->{user_id}
++    );
++    return 0 unless $user && $user->{id};
++
++    return $row->{user_id};
++}
++
++#---------------------------------------------------------------------------------------------------------------
++
++sub resurrect_user {
++    my ($db, $user_id, $ou_id) = @_;
++    return 0 unless $db && defined $user_id && $user_id =~ /^\d+$/ && $user_id > 0;
++
++    my $user = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", $user_id);
++    return 0 unless $user;
++
++    # the organizational unit of the address answers where the account belongs now:
++    # the unit of the ip is the one the rules of the request already answered for,
++    # the own unit of the account is the fallback when the caller has no address
++    $ou_id = ($ou_id && $ou_id =~ /^\d+$/ && $ou_id > 0) ? $ou_id : ($user->{ou_id} // 0);
++
++    my $update = {
++        deleted        => 0,
++        ou_id          => $ou_id,
++        blocked        => 0,
++        day_quota      => 0,
++        month_quota    => 0,
++    };
++
++    # the parameters of the access come back to the defaults of the unit: the old
++    # values of a removed account say nothing about what the subscriber may do now
++    my $ou_info;
++    if ($ou_id) {
++        $ou_info = get_record_sql($db, "SELECT * FROM ou WHERE id = ?", $ou_id);
++    }
++
++    if ($ou_info) {
++        $update->{enabled}         = $ou_info->{enabled};
++        $update->{queue_id}        = $ou_info->{queue_id};
++        $update->{filter_group_id} = $ou_info->{filter_group_id};
++    } else {
++        $update->{enabled}         = 0;
++        $update->{queue_id}        = 0;
++        $update->{filter_group_id} = 0;
++    }
++
++    my $ret = update_record($db, 'user_list', $update, 'id = ?', $user_id);
++
++    my $user_ident = 'id:' . $user_id . ' ' . ($user->{login} // '');
++    $user_ident .= '[' . $user->{description} . ']' if $user->{description};
++    my $msg = "Resurrected user $user_ident. Access parameters are reset to the defaults of ou_id: $ou_id";
++    db_log_info($db, $msg);
++
++    return $ret ? $user_id : 0;
++}
++
++#---------------------------------------------------------------------------------------------------------------
++
+ sub resurrection_auth {
+     my ($db, $ip_record) = @_;
+     return 0 unless $db && ref $ip_record eq 'HASH';
+@@ -1405,8 +1497,21 @@ sub resurrection_auth {
+     }
+ 
+     # --- Создаём нового пользователя, если нужно ---
++    # the chain of the assignment: the rules of the live logins answer first, then the
++    # rules of the organizational units (the defaults of the unit which owns the ip),
++    # and only when no login is found by the rules the old binding of the deleted
++    # records of this address is read: the account comes back, its access parameters
++    # are reset to the defaults of the unit the address belongs to now. the old rules
++    # of the account are never restored: they were erased at the removal on purpose
+     my $new_user_info = get_new_user_id($db, $ip, $mac, $hostname);
+-    my $new_user_id = $new_user_info->{user_id} // new_user($db, $new_user_info);
++    my $new_user_id = $new_user_info->{user_id};
++    if (!$new_user_id) {
++        my $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
++        if ($old_user_id) {
++            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info->{ou_id});
++        }
++    }
++    $new_user_id ||= new_user($db, $new_user_info);
+ 
+     # --- Удаляем дубли с dynamic=1 ---
+     if ($mac_exists && $mac_exists->{items}) {
+@@ -1516,7 +1621,13 @@ sub new_auth {
+     if ($new_user_info->{user_id}) {
+         $new_user_id = $new_user_info->{user_id};
+     } elsif ($new_user_info->{ou_id}) {
+-        $new_user_id = new_user($db, $new_user_info);
++        # the rules of the live logins found no login: the old binding of the deleted
++        # records of this address is the last chance before a new account is born
++        my $old_user_id = find_deleted_auth_user($db, $ip_aton, undef);
++        if ($old_user_id) {
++            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info->{ou_id});
++        }
++        $new_user_id ||= new_user($db, $new_user_info);
+     }
+ 
+     return 0 unless $new_user_id;
+@@ -1921,6 +2032,7 @@ sub process_dhcp_request {
+     # --- Логируем событие ---
+     my $dhcp_log = {
+         auth_id        => $auth_id // 0,
++        user_id        => $auth_record->{user_id} // 0,
+         ip             => $ip,
+         ip_int         => $ip_aton,
+         mac            => $mac,
+diff --git a/scripts/eyelib/database.pm b/scripts/eyelib/database.pm
+index 1a6cc38..1da034a 100644
+--- a/scripts/eyelib/database.pm
++++ b/scripts/eyelib/database.pm
+@@ -1790,6 +1790,21 @@ if ($table eq 'user_auth') {
+ 
+ if ($table eq 'user_list' and $old_record->{'permanent'}) { return; }
+ 
++#never fully delete user account! the login of a removed subscriber stays in the base
++#with deleted = 1: the old binding of his address records (user_auth.user_id) stays
++#readable, and the resurrection brings the account back by it. the rules of the
++#automatic assignment of the removed subscriber belong to the removal itself and are
++#erased by delete_user, they never answer the request of a live address again
++if ($table eq 'user_list') {
++    my $sSQL = "UPDATE user_list SET deleted = 1 WHERE $filter_sql AND permanent = 0";
++    my $ret = do_sql($db, $sSQL, @filter_params);
++    my $changed_msg = prepare_audit_message($db, $table, $old_record, undef, $rec_id, 'delete');
++    if ($ret && defined $changed_msg && $changed_msg ne '') {
++        db_log_warning($db, $changed_msg);
++        }
++    return $ret;
++    }
++
+ if ($table eq 'user_auth_alias') {
+     if ($old_record->{'alias'} and $old_record->{'auth_id'} and $old_record->{'auth_id'}!~/\.$/) {
+     my $del_dns;
+diff --git a/scripts/fetch_new_arp.pl b/scripts/fetch_new_arp.pl
+index b194370..d6a6340 100755
+--- a/scripts/fetch_new_arp.pl
++++ b/scripts/fetch_new_arp.pl
+@@ -46,10 +46,12 @@ if ($config_ref{config_mode}) {
+ }
+ 
+ # Clean up empty user accounts and associated devices for dynamic users and hotspot
++# a removed account (deleted = 1) is not cleaned here: it is kept for the page of
++# the deleted accounts and for the resurrection by the old binding of its records
+ db_log_verbose($dbh, 'Clearing empty records.');
+ 
+ db_log_info($dbh, 'Clearing empty user accounts and associated devices for dynamic users and hotspot');
+-my $u_sql = "SELECT * FROM user_list AS U WHERE (U.ou_id = ? OR U.ou_id = ?) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
++my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND (U.ou_id = ? OR U.ou_id = ?) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
+ my @u_ref = get_records_sql($dbh, $u_sql, $default_user_ou_id, $default_hotspot_ou_id);
+ foreach my $row (@u_ref) {
+     db_log_info($dbh, "Remove empty dynamic user with id: $row->{id} login: $row->{login}");
+diff --git a/scripts/garbage.pl b/scripts/garbage.pl
+index 539d506..9af644d 100755
+--- a/scripts/garbage.pl
++++ b/scripts/garbage.pl
+@@ -191,8 +191,10 @@ foreach my $row (@conn_ref) {
+ }
+ 
+ # Clean empty dynamic/hotspot user accounts (no active authentications)
++# a removed account (deleted = 1) is not cleaned here: it is kept for the page of
++# the deleted accounts and for the resurrection by the old binding of its records
+ db_log_info($dbh, 'Clearing empty user accounts and associated devices for dynamic users and hotspot');
+-my $u_sql = "SELECT * FROM user_list AS U WHERE (U.ou_id = ? OR U.ou_id = ? ) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
++my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND (U.ou_id = ? OR U.ou_id = ? ) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
+ my @u_ref = get_records_sql($dbh, $u_sql, $default_hotspot_ou_id, $default_user_ou_id);
+ foreach my $row (@u_ref) {
+     db_log_info($dbh, "Removing empty dynamic user with id: $row->{id}, login: $row->{login}");
+@@ -202,7 +204,7 @@ foreach my $row (@u_ref) {
+ # Clean empty non-permanent user accounts (if enabled in config)
+ if ($config_ref{clean_empty_user}) {
+     db_log_info($dbh, 'Clearing empty non-permanent user accounts and associated devices');
+-    my $u_sql = "SELECT * FROM user_list AS U WHERE U.permanent = 0 AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0 AND (SELECT COUNT(*) FROM auth_rules WHERE auth_rules.user_id = U.id) = 0;";
++    my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND U.permanent = 0 AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0 AND (SELECT COUNT(*) FROM auth_rules WHERE auth_rules.user_id = U.id) = 0;";
+     my @u_ref = get_records_sql($dbh, $u_sql);
+     foreach my $row (@u_ref) {
+         db_log_info($dbh, "Removing empty user with id: $row->{id}, login: $row->{login}");
+@@ -212,6 +214,9 @@ if ($config_ref{clean_empty_user}) {
+ 
+ # Remove orphaned auth rules (no corresponding user)
+ do_sql($dbh, "DELETE FROM auth_rules WHERE user_id NOT IN (SELECT id FROM user_list)");
++# the rules of a removed account do not answer the request of a live address either:
++# the removal erases them, the line keeps a base which was updated mid-way honest
++do_sql($dbh, "DELETE FROM auth_rules WHERE user_id IN (SELECT id FROM user_list WHERE deleted = 1)");
+ 
+ # Clean unknown MAC entries that now belong to known users
+ db_log_info($dbh, 'Removing unknown MAC records that are now associated with active users');
+diff --git a/scripts/updates/3-3-0/001_dhcp_log_user_id.msql b/scripts/updates/3-3-0/001_dhcp_log_user_id.msql
+new file mode 100644
+index 0000000..ad34ab8
+--- /dev/null
++++ b/scripts/updates/3-3-0/001_dhcp_log_user_id.msql
+@@ -0,0 +1,7 @@
++-- the same patch of the mysql base: the account id of the event is stored next to
++-- the auth_id of the dhcp log row, the reader falls back to the auth_id for the rows
++-- written before the update
++ALTER TABLE `dhcp_log`
++  ADD COLUMN `user_id` bigint(20) UNSIGNED NOT NULL DEFAULT 0;
++ALTER TABLE `dhcp_log`
++  ADD KEY `idx_dhcp_log_user_id` (`user_id`);
+diff --git a/scripts/updates/3-3-0/001_dhcp_log_user_id.psql b/scripts/updates/3-3-0/001_dhcp_log_user_id.psql
+new file mode 100644
+index 0000000..1248d76
+--- /dev/null
++++ b/scripts/updates/3-3-0/001_dhcp_log_user_id.psql
+@@ -0,0 +1,8 @@
++-- the dhcp log used to be bound to the address record only: the log of a subscriber
++-- could be read only by resolving his address records first. the moment of the event
++-- is the moment when the binding of the address to the account is known, so the writer
++-- stores the account id next to the auth_id, and the log of the subscriber is read
++-- by one index afterwards. the rows written before the update keep user_id = 0: the
++-- reader falls back to the auth_id of those rows (see html/admin/logs/dhcp.php)
++ALTER TABLE dhcp_log ADD COLUMN IF NOT EXISTS user_id BIGINT NOT NULL DEFAULT 0;
++CREATE INDEX IF NOT EXISTS idx_dhcp_log_user_id ON dhcp_log(user_id);
+diff --git a/scripts/updates/3-3-0/readme.txt b/scripts/updates/3-3-0/readme.txt
+new file mode 100644
+index 0000000..ade0001
+--- /dev/null
++++ b/scripts/updates/3-3-0/readme.txt
+@@ -0,0 +1,54 @@
++the account of the subscriber became persistent: the removal of a subscriber does not
++erase the row of user_list anymore, the row is marked deleted = 1 (the row of a permanent
++subscriber is still not touched at all), and the rules of the automatic assignment of the
++removed subscriber are erased at once, so the rules of the dead login never answer the
++request of a live address
++
++the removal itself keeps its shape: the address records of the subscriber are marked
++deleted = 1 as before, the device of the subscriber is still removed for good, the dns
++records are still freed. the resurrection of an address goes by its own old binding:
++when no rule of a live login and no rule of the organizational units answers the request,
++the writer looks at the last deleted record of the same ip (and mac, when the mac is
++known), takes the account the record was bound to and brings the account back: deleted = 0,
++the organizational unit is the one the address belongs to now, the parameters of the access
++(enabled, filter group, queue, quotas, blocked) are reset to the defaults of that unit.
++the rules of the account are not restored: they were erased at the removal on purpose
++
++the resurrection works in the scripts (scripts/eyelib/common.pm: resurrection_auth and
++new_auth) and in the web engine (html/inc/common.php: resurrection_auth), so an address
++which comes back by dhcp, by arp, by netflow or by the api meets its old account again
++
++the page of the deleted subscribers: html/admin/users/deleted.php, the list shows the
++accounts marked deleted = 1, every row carries the button of the resurrection and the
++number of the deleted addresses of the account. the page of the subscriber carries the
++link to the deleted addresses of the account, the page of the deleted addresses
++(html/admin/iplist/deleted.php) reads the subscriber filter (?user=) and carries the
++button of the resurrection of the selected records, the page of a deleted address
++(html/admin/users/editauth.php) carries the same button, the page of a deleted subscriber
++(html/admin/users/edituser.php) carries the warning and the button of the resurrection.
++the resurrection of an address works by the same chain as the automatic one: the rules of
++the live logins, the rules of the organizational units, the old binding of the record
++
++the mass operations of the subscribers page skip the accounts marked deleted = 1: only the
++live subscribers take the changes
++
++the log of the subscriber: html/admin/logs/user.php (the submenu of the logs carries the
++link), the page reads the worklog of every address record of the account, live or deleted.
++the dhcp log carries the column user_id now (scripts/eyelib/common.pm writes it), the page
++html/admin/logs/dhcp.php reads the subscriber by his id or by his login and shows the
++login of every row
++
++the base: dhcp_log.user_id (the id of the account at the moment of the event) and its
++index are added by this folder (001_dhcp_log_user_id.psql, 001_dhcp_log_user_id.msql),
++docs/databases/{mysql,postgres}/{en,ru}/create_db.sql carry the column and the index as
++well. both files are safe to repeat
++
++note: the page of the deleted addresses (html/admin/iplist/deleted.php) lost the filter
++of the subnet as soon as a search string came with it ($ip_list_filter was replaced by
++the search condition instead of being extended by it, and the parameters of the subnet
++stayed in the request). the page keeps both filters now, and it reads the subscriber of
++the link (?user=) as well
++
++note: the helpers of the batch counters of the subscribers page count the deleted rows of
++their own queries, the queries of the address records always carry deleted = 0 already, so
++no counter changes its number on a base where no row was deleted yet

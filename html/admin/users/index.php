@@ -118,6 +118,13 @@ function blockForm(formId) {
   <?php endif; ?>
 </form>
 
+<?php // the removed subscribers keep their records in the base: the list of them
+      // carries the button of the resurrection ?>
+<div>
+  <a class="mainButton" href="deleted.php"><?php print WEB_submenu_users_deleted; ?></a>
+</div>
+<br>
+
 <br>
 <?php if (acl_can_edit()): ?>
 <a class="mainButton" href="#eye-mass"><?php print WEB_btn_apply_selected; ?></a>

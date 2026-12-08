@@ -38,6 +38,7 @@ delete_dns_hostname
 delete_dns_ptr
 delete_user
 delete_user_auth
+find_deleted_auth_user
 find_mac_in_subnet
 get_default_ou
 get_device_by_ip
@@ -57,6 +58,7 @@ process_dhcp_request
 recalc_quotes
 record_to_txt
 resurrection_auth
+resurrect_user
 set_changed
 set_lock_discovery
 unbind_ports
@@ -269,9 +271,13 @@ sub get_new_user_id {
         }
 
     # --- Поиск user_id по IP/MAC/hostname ---
+    # only the rules of the live logins answer the request: the rules of a removed
+    # subscriber are erased at the removal itself, the check keeps a stale row of
+    # the rules from binding a live address to a dead login
     if (defined $ip && $ip) {
         my @rules = get_records_sql($db,
-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         my $pat = Net::Patricia->new;
         foreach my $r (@rules) {
@@ -286,7 +292,8 @@ sub get_new_user_id {
 
     if (defined $mac && $mac) {
         my @rules = get_records_sql($db,
-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         my $mac_clean = mac_simplify($mac); 
         foreach my $r (@rules) {
@@ -308,7 +315,8 @@ sub get_new_user_id {
 
     if (defined $hostname && $hostname) {
         my @rules = get_records_sql($db,
-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         foreach my $r (@rules) {
             next unless defined $r->{rule};
@@ -1300,6 +1308,90 @@ sub get_creation_method {
 
 #---------------------------------------------------------------------------------------------------------------
 
+sub find_deleted_auth_user {
+    my ($db, $ip_aton, $mac) = @_;
+    return 0 unless $db && defined $ip_aton && $ip_aton > 0;
+
+    # the last deleted record of this address carries the old binding: the account
+    # the address belonged to when it was removed
+    my $row;
+    if (defined $mac && $mac ne '') {
+        $row = get_record_sql($db,
+            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND mac = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
+            $ip_aton, $mac
+        );
+    } else {
+        $row = get_record_sql($db,
+            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
+            $ip_aton
+        );
+    }
+
+    return 0 unless $row && $row->{user_id};
+
+    # the account itself must be the removed one, and a permanent account is never
+    # removed at all: a live login keeps his own rules, the binding of the record
+    # says nothing about them
+    my $user = get_record_sql($db,
+        "SELECT id FROM user_list WHERE id = ? AND deleted = 1 AND permanent = 0",
+        $row->{user_id}
+    );
+    return 0 unless $user && $user->{id};
+
+    return $row->{user_id};
+}
+
+#---------------------------------------------------------------------------------------------------------------
+
+sub resurrect_user {
+    my ($db, $user_id, $ou_id) = @_;
+    return 0 unless $db && defined $user_id && $user_id =~ /^\d+$/ && $user_id > 0;
+
+    my $user = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", $user_id);
+    return 0 unless $user;
+
+    # the organizational unit of the address answers where the account belongs now:
+    # the unit of the ip is the one the rules of the request already answered for,
+    # the own unit of the account is the fallback when the caller has no address
+    $ou_id = ($ou_id && $ou_id =~ /^\d+$/ && $ou_id > 0) ? $ou_id : ($user->{ou_id} // 0);
+
+    my $update = {
+        deleted        => 0,
+        ou_id          => $ou_id,
+        blocked        => 0,
+        day_quota      => 0,
+        month_quota    => 0,
+    };
+
+    # the parameters of the access come back to the defaults of the unit: the old
+    # values of a removed account say nothing about what the subscriber may do now
+    my $ou_info;
+    if ($ou_id) {
+        $ou_info = get_record_sql($db, "SELECT * FROM ou WHERE id = ?", $ou_id);
+    }
+
+    if ($ou_info) {
+        $update->{enabled}         = $ou_info->{enabled};
+        $update->{queue_id}        = $ou_info->{queue_id};
+        $update->{filter_group_id} = $ou_info->{filter_group_id};
+    } else {
+        $update->{enabled}         = 0;
+        $update->{queue_id}        = 0;
+        $update->{filter_group_id} = 0;
+    }
+
+    my $ret = update_record($db, 'user_list', $update, 'id = ?', $user_id);
+
+    my $user_ident = 'id:' . $user_id . ' ' . ($user->{login} // '');
+    $user_ident .= '[' . $user->{description} . ']' if $user->{description};
+    my $msg = "Resurrected user $user_ident. Access parameters are reset to the defaults of ou_id: $ou_id";
+    db_log_info($db, $msg);
+
+    return $ret ? $user_id : 0;
+}
+
+#---------------------------------------------------------------------------------------------------------------
+
 sub resurrection_auth {
     my ($db, $ip_record) = @_;
     return 0 unless $db && ref $ip_record eq 'HASH';
@@ -1405,8 +1497,21 @@ sub resurrection_auth {
     }
 
     # --- Создаём нового пользователя, если нужно ---
+    # the chain of the assignment: the rules of the live logins answer first, then the
+    # rules of the organizational units (the defaults of the unit which owns the ip),
+    # and only when no login is found by the rules the old binding of the deleted
+    # records of this address is read: the account comes back, its access parameters
+    # are reset to the defaults of the unit the address belongs to now. the old rules
+    # of the account are never restored: they were erased at the removal on purpose
     my $new_user_info = get_new_user_id($db, $ip, $mac, $hostname);
-    my $new_user_id = $new_user_info->{user_id} // new_user($db, $new_user_info);
+    my $new_user_id = $new_user_info->{user_id};
+    if (!$new_user_id) {
+        my $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
+        if ($old_user_id) {
+            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info->{ou_id});
+        }
+    }
+    $new_user_id ||= new_user($db, $new_user_info);
 
     # --- Удаляем дубли с dynamic=1 ---
     if ($mac_exists && $mac_exists->{items}) {
@@ -1516,7 +1621,13 @@ sub new_auth {
     if ($new_user_info->{user_id}) {
         $new_user_id = $new_user_info->{user_id};
     } elsif ($new_user_info->{ou_id}) {
-        $new_user_id = new_user($db, $new_user_info);
+        # the rules of the live logins found no login: the old binding of the deleted
+        # records of this address is the last chance before a new account is born
+        my $old_user_id = find_deleted_auth_user($db, $ip_aton, undef);
+        if ($old_user_id) {
+            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info->{ou_id});
+        }
+        $new_user_id ||= new_user($db, $new_user_info);
     }
 
     return 0 unless $new_user_id;
@@ -1921,6 +2032,7 @@ sub process_dhcp_request {
     # --- Логируем событие ---
     my $dhcp_log = {
         auth_id        => $auth_id // 0,
+        user_id        => $auth_record->{user_id} // 0,
         ip             => $ip,
         ip_int         => $ip_aton,
         mac            => $mac,

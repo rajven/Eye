@@ -128,6 +128,13 @@ define("WEB_select_item_allow","Разрешить");
 /* submenu */
 define("WEB_submenu_dhcp_log","Журнал dhcp");
 define("WEB_submenu_work_log","Журнал работы");
+
+define("WEB_submenu_user_log","Лог пользователя");
+define("WEB_submenu_users_deleted","Удалённые пользователи");
+define("WEB_log_select_user","пользователь (id или логин)");
+define("WEB_log_user_not_found","Пользователь не найден");
+define("WEB_msg_user_is_deleted","Подписчик удалён, запись сохранена в базе.");
+define("WEB_users_deleted_hint","Удалённые подписчики сохраняют свои записи в базе. Воскрешение возвращает учётную запись: подразделением становится то, к которому относится его последний удалённый адрес, параметры доступа сбрасываются на значения этого подразделения по умолчанию, правила автоназначения не восстанавливаются.");
 define("WEB_submenu_mac_history","Приключения маков");
 define("WEB_submenu_ip_history","История ip-адресов");
 define("WEB_submenu_mac_unknown","Неизвестные");

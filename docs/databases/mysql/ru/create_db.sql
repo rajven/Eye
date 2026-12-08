@@ -177,6 +177,7 @@ CREATE TABLE `dhcp_log` (
   `action` varchar(10) NOT NULL,
   `ts` DATETIME NOT NULL DEFAULT current_timestamp(),
   `auth_id` bigint(20) UNSIGNED NOT NULL,
+  `user_id` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
   `dhcp_hostname` varchar(250) DEFAULT NULL,
   `circuit_id` varchar(255) DEFAULT NULL,
   `remote_id` varchar(255) DEFAULT NULL,
@@ -889,6 +890,7 @@ ALTER TABLE `user_stats_full`
 ALTER TABLE `connections`
   ADD KEY `idx_connections_port_id` (`port_id`);
 ALTER TABLE `dhcp_log`
+  ADD KEY `idx_dhcp_log_user_id` (`user_id`),
   ADD KEY `idx_dhcp_log_ip_int_ts` (`ip_int`,`ts`);
 ALTER TABLE `dhcp_log`
   ADD KEY `idx_dhcp_log_mac_ts` (`mac`,`ts`);

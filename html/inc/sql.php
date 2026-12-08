@@ -1300,6 +1300,18 @@ function delete_record($db, $table, $filter, $filter_params = [])
         }
 
 
+    //never fully delete user account! the login of a removed subscriber stays in the
+    //base with deleted = 1: the old binding of his address records (user_auth.user_id)
+    //stays readable, and the resurrection brings the account back by it. the rules of
+    //the automatic assignment of the removed subscriber belong to the removal itself
+    //and are erased by delete_user, they never answer the request of a live address again
+    if ($table === 'user_list') {
+        update_record($db, $table, "$filter AND permanent = 0", [ 'deleted'=>1 ], $filter_params);
+        LOG_WARNING($db, $changed_msg);
+        return $old_record;
+        }
+
+
     //remove aliases
     if ($table === 'user_auth_alias') {
         //dns

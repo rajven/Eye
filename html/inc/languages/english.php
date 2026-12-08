@@ -128,6 +128,13 @@ define("WEB_select_item_allow","Allow");
 /* submenu */
 define("WEB_submenu_dhcp_log","dhcp Log");
 define("WEB_submenu_work_log","Work Log");
+
+define("WEB_submenu_user_log","User Log");
+define("WEB_submenu_users_deleted","Deleted users");
+define("WEB_log_select_user","user (id or login)");
+define("WEB_log_user_not_found","User not found");
+define("WEB_msg_user_is_deleted","The subscriber is deleted, the record is kept in the base.");
+define("WEB_users_deleted_hint","The removed subscribers keep their records in the base. The resurrection brings the account back: the organizational unit is the one his last deleted address belongs to, the parameters of the access are reset to the defaults of that unit, the rules of the automatic assignment stay erased.");
 define("WEB_submenu_mac_history","Mac Adventures");
 define("WEB_submenu_ip_history","ip Address History");
 define("WEB_submenu_mac_unknown", "Unknown");

@@ -1416,6 +1416,7 @@ function print_log_submenu($current_page)
     print "<div id='submenu'>\n";
     print_submenu_url(WEB_submenu_dhcp_log, '/admin/logs/dhcp.php', $current_page, 0);
     print_submenu_url(WEB_submenu_work_log, '/admin/logs/index.php', $current_page, 0);
+    print_submenu_url(WEB_submenu_user_log, '/admin/logs/user.php', $current_page, 0);
     print_submenu_url(WEB_submenu_mac_history, '/admin/logs/mac.php', $current_page, 0);
     print_submenu_url(WEB_submenu_ip_history, '/admin/logs/ip.php', $current_page, 0);
     print_submenu_url(WEB_submenu_mac_unknown, '/admin/logs/unknown.php', $current_page, 0);
@@ -3437,6 +3438,168 @@ function new_auth($db, $ip, $mac, $user_id)
     return $resurrection_id;
 }
 
+// the last deleted record of this address carries the old binding: the account the
+// address belonged to when it was removed. the account itself must be the removed
+// one, a permanent account is never removed at all, and a live login keeps his own
+// rules, the binding of the record says nothing about them
+function find_deleted_auth_user($db, $ip_aton, $mac)
+{
+    if (empty($ip_aton)) {
+        return 0;
+    }
+
+    if (!empty($mac)) {
+        $row = get_record_sql($db,
+            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND mac = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
+            [$ip_aton, $mac]
+        );
+    } else {
+        $row = get_record_sql($db,
+            "SELECT user_id FROM user_auth WHERE deleted = 1 AND ip_int = ? AND user_id > 0 ORDER BY id DESC LIMIT 1",
+            [$ip_aton]
+        );
+    }
+
+    if (empty($row) || empty($row['user_id'])) {
+        return 0;
+    }
+
+    $user = get_record_sql($db,
+        "SELECT id FROM user_list WHERE id = ? AND deleted = 1 AND permanent = 0",
+        [(int)$row['user_id']]
+    );
+    if (empty($user) || empty($user['id'])) {
+        return 0;
+    }
+
+    return (int)$row['user_id'];
+}
+
+// the account comes back: deleted = 0, the organizational unit is the one the address
+// belongs to now, the parameters of the access are reset to the defaults of that unit.
+// the rules of the account are not restored: they were erased at the removal on purpose
+function resurrect_user($db, $user_id, $ou_id = 0)
+{
+    $user_id = (int)$user_id;
+    if ($user_id <= 0) {
+        return 0;
+    }
+
+    $user = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", [$user_id]);
+    if (empty($user)) {
+        return 0;
+    }
+
+    // the unit of the ip is the one the rules of the request already answered for,
+    // the own unit of the account is the fallback when the caller has no address
+    $ou_id = (int)$ou_id;
+    if ($ou_id <= 0) {
+        $ou_id = (int)($user['ou_id'] ?? 0);
+    }
+
+    $update = [
+        'deleted'     => 0,
+        'ou_id'       => $ou_id,
+        'blocked'     => 0,
+        'day_quota'   => 0,
+        'month_quota' => 0,
+    ];
+
+    $ou_info = $ou_id > 0 ? get_record_sql($db, "SELECT * FROM ou WHERE id = ?", [$ou_id]) : null;
+    if (!empty($ou_info)) {
+        $update['enabled']         = (int)$ou_info['enabled'];
+        $update['queue_id']        = (int)$ou_info['queue_id'];
+        $update['filter_group_id'] = (int)$ou_info['filter_group_id'];
+    } else {
+        $update['enabled']         = 0;
+        $update['queue_id']        = 0;
+        $update['filter_group_id'] = 0;
+    }
+
+    $ret = update_record($db, "user_list", "id = ?", $update, [$user_id]);
+
+    $login = $user['login'] ?? '';
+    LOG_INFO($db, "Resurrected user id: $user_id login: $login. Access parameters are reset to the defaults of ou_id: $ou_id");
+
+    return $ret ? $user_id : 0;
+}
+
+// the full chain of the resurrection of a deleted address record, the same order the
+// automatic writers keep: the rules of the live logins first, then the rules of the
+// organizational units (the defaults of the unit which owns the ip), and only when no
+// login is found by the rules the old binding of the record is read. the old rules of
+// the account are never restored: they were erased at the removal on purpose
+function resurrect_auth_record($db, $auth_id)
+{
+    $auth_id = (int)$auth_id;
+    if ($auth_id <= 0) {
+        return 0;
+    }
+
+    $record = get_record_sql($db, "SELECT * FROM user_auth WHERE id = ?", [$auth_id]);
+    if (empty($record) || empty($record['deleted'])) {
+        return 0;
+    }
+
+    $ip = $record['ip'] ?? '';
+    $ip_aton = (int)($record['ip_int'] ?? 0);
+    $mac = $record['mac'] ?? '';
+
+    $new_user_info = get_new_user_id($db, $ip, $mac, $record['dhcp_hostname'] ?? '');
+    $new_user_id = (int)($new_user_info['user_id'] ?? 0);
+
+    if (empty($new_user_id)) {
+        $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
+        if (!empty($old_user_id)) {
+            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info['ou_id'] ?? 0);
+        }
+    }
+
+    if (empty($new_user_id)) {
+        $new_user_id = new_user($db, $new_user_info);
+    }
+
+    if (empty($new_user_id)) {
+        return 0;
+    }
+
+    // the parameters of the access come from the account, the record comes back alive
+    $auth = [
+        'deleted' => 0,
+        'changed' => 1,
+        'user_id' => (int)$new_user_id,
+    ];
+    $auth = apply_auth_rule($db, $auth, $new_user_id);
+
+    // a record of a dynamic unit keeps its lifetime: a stale end_life would be erased
+    // by the next cleanup pass at once
+    $user_rec = get_record_sql($db, "SELECT * FROM user_list WHERE id = ?", [(int)$new_user_id]);
+    if (!empty($user_rec) && !empty($user_rec['ou_id'])) {
+        $ou_info = get_record_sql($db, "SELECT * FROM ou WHERE id = ?", [(int)$user_rec['ou_id']]);
+        if (!empty($ou_info) && !empty($ou_info['dynamic'])) {
+            $life_duration = (float)($ou_info['life_duration'] ?? 24);
+            $hours = (int)$life_duration;
+            $minutes = (int)(($life_duration - $hours) * 60);
+            $auth['dynamic'] = 1;
+
+            // the lifetime is counted from the moment of the resurrection
+            $end_life_dt = new DateTime('now');
+            $end_life_dt->modify("+$hours hours $minutes minutes");
+            $auth['end_life'] = $end_life_dt->format('Y-m-d H:i:s');
+        }
+    }
+
+    $ret = update_record($db, "user_auth", "id = ?", $auth, [$auth_id]);
+    if (empty($ret)) {
+        return 0;
+    }
+
+    $msg = "Resurrected auth_id: $auth_id with ip: $ip mac: $mac. Bound to user_id: $new_user_id";
+    LOG_WARNING($db, $msg, $auth_id);
+
+    return $auth_id;
+}
+
 function resurrection_auth($db, $ip_record)
 {
     if (empty($ip_record) || empty($ip_record['ip'])) {
@@ -3528,11 +3691,23 @@ function resurrection_auth($db, $ip_record)
     }
     
     // Создаём/находим пользователя
+    // the chain of the assignment: the rules of the live logins answer first, then the
+    // rules of the organizational units (the defaults of the unit which owns the ip),
+    // and only when no login is found by the rules the old binding of the deleted
+    // records of this address is read: the account comes back, its access parameters
+    // are reset to the defaults of the unit the address belongs to now. the old rules
+    // of the account are never restored: they were erased at the removal on purpose
     $new_user_info = get_new_user_id($db, $ip, $mac, $dhcp_hostname);
     $new_user_id = null;
     
     if (!empty($new_user_info['user_id'])) {
         $new_user_id = $new_user_info['user_id'];
+    }
+    if (empty($new_user_id)) {
+        $old_user_id = find_deleted_auth_user($db, $ip_aton, $mac);
+        if (!empty($old_user_id)) {
+            $new_user_id = resurrect_user($db, $old_user_id, $new_user_info['ou_id'] ?? 0);
+        }
     }
     if (empty($new_user_id)) {
         $new_user_id = new_user($db, $new_user_info);
@@ -4674,11 +4849,15 @@ function get_new_user_id($db, $ip, $mac, $hostname)
     }
     
     // === Правила для пользователей ===
+    // only the rules of the live logins answer the request: the rules of a removed
+    // subscriber are erased at the removal itself, the check keeps a stale row of
+    // the rules from binding a live address to a dead login
     
     // IP правила (rule_type = 1)
     if (!empty($ip)) {
         $t_rules = get_records_sql($db, 
-            "SELECT * FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT * FROM auth_rules WHERE rule_type = 1 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         foreach ($t_rules as $row) {
             if (!empty($row['rule']) && is_subnet_aton($row['rule'], $ip_aton)) {
@@ -4692,7 +4871,8 @@ function get_new_user_id($db, $ip, $mac, $hostname)
     if (!empty($mac)) {
         $mac_simplified = mac_simplify($mac);
         $mac_rules = get_records_sql($db,
-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 2 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         foreach ($mac_rules as $row) {
             if (!empty($row['rule'])) {
@@ -4709,7 +4889,8 @@ function get_new_user_id($db, $ip, $mac, $hostname)
     // Hostname правила (rule_type = 3)
     if (!empty($hostname)) {
         $hostname_rules = get_records_sql($db,
-            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL"
+            "SELECT rule, user_id FROM auth_rules WHERE rule_type = 3 AND LENGTH(rule) > 0 AND user_id IS NOT NULL "
+            . "AND user_id IN (SELECT id FROM user_list WHERE deleted = 0)"
         );
         foreach ($hostname_rules as $row) {
             $rule = trim($row['rule']);

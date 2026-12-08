@@ -16,6 +16,33 @@ if (empty($user_info)) {
     exit;
 }
 
+// === ВОСКРЕШЕНИЕ УДАЛЁННОГО ПОЛЬЗОВАТЕЛЯ ======================================
+// the record of a removed subscriber is kept in the base: the operator brings the
+// account back himself, the unit of the last deleted address of the account answers
+// where he belongs now, the parameters of the access are reset to the defaults of
+// that unit, the old rules of the account stay erased
+if (getPOST("resurrect_user") !== null) {
+    if (!acl_is_admin()) {
+        acl_denied($db_link, WEB_title_users);
+    }
+
+    if (!empty($user_info['deleted'])) {
+        $ou_id = 0;
+        $last_auth = get_record_sql($db_link,
+            "SELECT ip, mac, dhcp_hostname FROM user_auth WHERE deleted = 1 AND user_id = ? AND ip IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [$id]
+        );
+        if (!empty($last_auth) && !empty($last_auth['ip'])) {
+            $rule_info = get_new_user_id($db_link, $last_auth['ip'], $last_auth['mac'] ?? '', $last_auth['dhcp_hostname'] ?? '');
+            $ou_id = (int)($rule_info['ou_id'] ?? 0);
+        }
+        resurrect_user($db_link, $id, $ou_id);
+    }
+
+    header("Location: " . $_SERVER["REQUEST_URI"]);
+    exit;
+}
+
 // === РЕДАКТИРОВАНИЕ ПОЛЬЗОВАТЕЛЯ ===============================================
 if (getPOST("edituser") !== null) {
     $new = [];
@@ -321,6 +348,17 @@ require_once($_SERVER["DOCUMENT_ROOT"] . "/inc/header.php");
     ?>
     <form name="def" action="edituser.php?id=<?php echo $id; ?>" method="post">
         <input type="hidden" name="id" value=<?php echo $id; ?>>
+        <?php
+        // the account is the removed one: the record is kept in the base and comes
+        // back by the button, the rules of the automatic assignment stay erased
+        if (!empty($user_info['deleted'])) {
+            print "<div id='msg'><b>" . WEB_msg_user_is_deleted . "</b> ";
+            if (acl_is_admin()) {
+                print "<input type=\"submit\" onclick=\"return confirm('" . WEB_msg_apply_selected . "?')\" name=\"resurrect_user\" value=\"" . WEB_btn_recover . "\">";
+            }
+            print "</div><br>\n";
+        }
+        ?>
         <table class="data">
             <tr>
                 <td colspan=2><?php print WEB_cell_login; ?></td>
@@ -410,6 +448,17 @@ require_once($_SERVER["DOCUMENT_ROOT"] . "/inc/header.php");
         ?>
 
         <br><b><?php echo WEB_user_ip_list; ?></b><br>
+        <?php
+        // the deleted address records of the subscriber keep their binding to the
+        // account: the page of the deleted addresses reads the subscriber and
+        // carries the button of the resurrection of the records
+        $deleted_auth_count = (int)get_count_records($db_link, "user_auth", "deleted = 1 AND user_id = ?", [$id]);
+        if ($deleted_auth_count > 0) {
+            print "<div><b>" . WEB_submenu_deleted . ":</b> ";
+            print_url((string)$deleted_auth_count, '/admin/iplist/deleted.php?user=' . (int)$id);
+            print "</div>";
+        }
+        ?>
         <table class="data">
             <tr>
                 <td class="data"><?php echo WEB_user_add_ip; ?>:&nbsp<input type=text name=newip value=""></td>

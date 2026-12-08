@@ -238,6 +238,7 @@ ip INET DEFAULT NULL,
 action VARCHAR(10) NOT NULL,
 ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 auth_id BIGINT NOT NULL,
+user_id BIGINT NOT NULL DEFAULT 0,
 dhcp_hostname VARCHAR(250),
 circuit_id VARCHAR(255),
 remote_id VARCHAR(255),
@@ -246,6 +247,7 @@ client_id VARCHAR(250)
 COMMENT ON TABLE dhcp_log IS 'DHCP server transaction logs';
 COMMENT ON COLUMN dhcp_log.action IS 'DHCP action: DISCOVER, REQUEST, ACK, NAK, RELEASE';
 COMMENT ON COLUMN dhcp_log.circuit_id IS 'DHCP option 82 circuit ID';
+COMMENT ON COLUMN dhcp_log.user_id IS 'User account id (user_list.id) at the moment of the event';
 
 -- DHCP queue
 CREATE TABLE dhcp_queue (
@@ -745,6 +747,7 @@ CREATE INDEX idx_device_ports_port ON device_ports(port);
 CREATE INDEX idx_device_ports_target_port_id ON device_ports(target_port_id);
 
 CREATE INDEX idx_dhcp_log_ts ON dhcp_log(ts, action);
+CREATE INDEX idx_dhcp_log_user_id ON dhcp_log(user_id);
 CREATE INDEX idx_dhcp_queue_ts ON dhcp_queue(ts, action);
 
 CREATE INDEX idx_dns_cache_dns ON dns_cache(dns, ip);

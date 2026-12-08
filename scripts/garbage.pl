@@ -191,8 +191,10 @@ foreach my $row (@conn_ref) {
 }
 
 # Clean empty dynamic/hotspot user accounts (no active authentications)
+# a removed account (deleted = 1) is not cleaned here: it is kept for the page of
+# the deleted accounts and for the resurrection by the old binding of its records
 db_log_info($dbh, 'Clearing empty user accounts and associated devices for dynamic users and hotspot');
-my $u_sql = "SELECT * FROM user_list AS U WHERE (U.ou_id = ? OR U.ou_id = ? ) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
+my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND (U.ou_id = ? OR U.ou_id = ? ) AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0";
 my @u_ref = get_records_sql($dbh, $u_sql, $default_hotspot_ou_id, $default_user_ou_id);
 foreach my $row (@u_ref) {
     db_log_info($dbh, "Removing empty dynamic user with id: $row->{id}, login: $row->{login}");
@@ -202,7 +204,7 @@ foreach my $row (@u_ref) {
 # Clean empty non-permanent user accounts (if enabled in config)
 if ($config_ref{clean_empty_user}) {
     db_log_info($dbh, 'Clearing empty non-permanent user accounts and associated devices');
-    my $u_sql = "SELECT * FROM user_list AS U WHERE U.permanent = 0 AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0 AND (SELECT COUNT(*) FROM auth_rules WHERE auth_rules.user_id = U.id) = 0;";
+    my $u_sql = "SELECT * FROM user_list AS U WHERE U.deleted = 0 AND U.permanent = 0 AND (SELECT COUNT(*) FROM user_auth WHERE user_auth.deleted = 0 AND user_auth.user_id = U.id) = 0 AND (SELECT COUNT(*) FROM auth_rules WHERE auth_rules.user_id = U.id) = 0;";
     my @u_ref = get_records_sql($dbh, $u_sql);
     foreach my $row (@u_ref) {
         db_log_info($dbh, "Removing empty user with id: $row->{id}, login: $row->{login}");
@@ -212,6 +214,9 @@ if ($config_ref{clean_empty_user}) {
 
 # Remove orphaned auth rules (no corresponding user)
 do_sql($dbh, "DELETE FROM auth_rules WHERE user_id NOT IN (SELECT id FROM user_list)");
+# the rules of a removed account do not answer the request of a live address either:
+# the removal erases them, the line keeps a base which was updated mid-way honest
+do_sql($dbh, "DELETE FROM auth_rules WHERE user_id IN (SELECT id FROM user_list WHERE deleted = 1)");
 
 # Clean unknown MAC entries that now belong to known users
 db_log_info($dbh, 'Removing unknown MAC records that are now associated with active users');
