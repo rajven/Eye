@@ -490,7 +490,7 @@ ON CONFLICT (id) DO UPDATE SET
 
 -- System version
 INSERT INTO version (id, version)
-VALUES (1, '3.2.9')
+VALUES (1, '3.3.0')
 ON CONFLICT (id) DO UPDATE SET
     version = EXCLUDED.version;
 

@@ -606,7 +606,7 @@ COMMENT ON TABLE vendors IS 'Производители сетевого обо�
 -- Версия системы
 CREATE TABLE version (
 id INTEGER PRIMARY KEY DEFAULT 1,
-version VARCHAR(10) NOT NULL DEFAULT '3.2.9'
+version VARCHAR(10) NOT NULL DEFAULT '3.3.0'
 );
 COMMENT ON TABLE version IS 'Информация о версии системы';
 

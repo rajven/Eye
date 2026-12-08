@@ -1,3 +1,42 @@
+# Changelog 3-3-0 - draft
+- added: the account of the subscriber became persistent. the removal of a subscriber does
+  not erase the row of user_list any more, the row is marked deleted = 1 (the row of a
+  permanent subscriber is still not touched at all), and the rules of the automatic
+  assignment of the removed subscriber are erased at once, so the rules of the dead login
+  never answer the request of a live address - note: the removal itself keeps its shape,
+  the address records of the subscriber are marked deleted = 1 as before, the device of the
+  subscriber is still removed for good, the dns records are still freed
+- added: the resurrection of an address goes by its own old binding. when no rule of a live
+  login and no rule of the organizational units answers the request, the writer looks at the
+  last deleted record of the same ip (and mac, when the mac is known), takes the account the
+  record was bound to and brings the account back: deleted = 0, the organizational unit is
+  the one the address belongs to now, the parameters of the access (enabled, filter group,
+  queue, quotas, blocked) are reset to the defaults of that unit, the rules of the account
+  are not restored. the resurrection works in the scripts (resurrection_auth and new_auth)
+  and in the web engine (resurrection_auth and the resurrection of the selected records),
+  so an address which comes back by dhcp, by arp, by netflow, by the api or by the hand of
+  the operator meets its old account again
+- added: the page of the deleted subscribers (admin/users/deleted.php). the list shows the
+  accounts marked deleted = 1, every row carries the mark, the number of the deleted
+  addresses of the account and the button of the resurrection - note: the page of the
+  subscriber carries the link to the deleted addresses of the account, the page of the
+  deleted addresses reads the subscriber filter and carries the button of the resurrection
+  of the selected records, the page of a deleted subscriber carries the warning and the
+  button of the resurrection, the recovery of a deleted address on the page of the address
+  brings its removed account back by the same chain
+- added: the log of the subscriber (admin/logs/user.php). the page reads the worklog of
+  every address record of the account, the live ones and the deleted ones as well, the
+  reader names the account by his id or by his login - note: the dhcp log carries the
+  column user_id now, the page of the dhcp log reads the subscriber by his id or by his
+  login and shows the login of every row, the rows written before the update keep
+  user_id = 0 and are read by the binding of their address record
+- changed: the mass operations of the subscribers page skip the accounts marked deleted = 1,
+  only the live subscribers take the changes - note: the cleanup of the empty accounts of
+  the dynamic pools and of the hotspot skips the removed ones too, a removed account is
+  kept for the page of the deleted accounts and for the resurrection
+- added: 001_dhcp_log_user_id - the column user_id and its index for the dhcp_log of an
+  installed base, both engines
+
 # Changelog 3-2-9 - release
 - bugfix: choosing a row of the searchable select closed the dialog of the mass operations.
   the list of the widget is fixed to the window and its rows may stand below the panel of the

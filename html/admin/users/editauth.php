@@ -243,6 +243,16 @@ if (getPOST("recovery") !== null && $old_auth_info['deleted']) {
         $new = ['deleted' => 0, 'dynamic' => 0, 'dns_name' => ''];
 
         $old_parent = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [$parent_id]);
+        if (!empty($old_parent) && !empty($old_parent['deleted'])) {
+            // the account of the record is the removed one: the resurrection brings him
+            // back by the old binding of the record, the unit of the address answers
+            // where he belongs now, the parameters of the access are reset to the
+            // defaults of that unit, the old rules of the account stay erased
+            $rule_info = get_new_user_id($db_link, $ip, $mac, null);
+            $parent_ou_id = (int)($rule_info['ou_id'] ?? 0);
+            resurrect_user($db_link, $parent_id, $parent_ou_id);
+            $old_parent = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [$parent_id]);
+        }
         if (empty($old_parent)) {
             $new_user_info = get_new_user_id($db_link, $ip, $mac, null);
             $new_user_id = $new_user_info['user_id'] ?? null;

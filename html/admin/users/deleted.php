@@ -74,6 +74,7 @@ $whereClause = ' WHERE ' . implode(' AND ', $conditions);
 // the fields of the sort are on the white list: the request of the reader never
 // writes its own sql
 $allowed_sort_fields = ['id', 'login', 'description', 'ts'];
+$allowed_order = ['ASC', 'DESC'];
 
 $sort_field = in_array($sort_field, $allowed_sort_fields, true) ? $sort_field : 'id';
 $order = in_array(strtoupper($order), $allowed_order, true) ? strtoupper($order) : 'DESC';
