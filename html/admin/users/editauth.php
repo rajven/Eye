@@ -252,6 +252,12 @@ if (getPOST("recovery") !== null && $old_auth_info['deleted']) {
             $parent_ou_id = (int)($rule_info['ou_id'] ?? 0);
             resurrect_user($db_link, $parent_id, $parent_ou_id);
             $old_parent = get_record_sql($db_link, "SELECT * FROM user_list WHERE id = ?", [$parent_id]);
+            // the unit of the resurrected account is the final one: the rules of the
+            // logins give no unit and the own unit of the account is the fallback, so
+            // the row of the address follows the account and the writers of the
+            // backend and the page itself read one and the same unit
+            $parent_ou_id = (int)($old_parent['ou_id'] ?? $parent_ou_id);
+            $new['ou_id'] = $parent_ou_id;
         }
         if (empty($old_parent)) {
             $new_user_info = get_new_user_id($db_link, $ip, $mac, null);
