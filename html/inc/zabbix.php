@@ -535,6 +535,10 @@ define('ZABBIX_TAG_PARENT', 'parent');
 // The mark of the host of a deleted device: the host is switched off and tagged,
 // the mark is taken away when a new device of eye stands on the same address
 define('ZABBIX_TAG_DELETED', 'eye_deleted');
+// The mark of the host whose parent is down: the host was switched off by the
+// dependency scheme of the zabbix-templates project, the scheme takes the mark
+// away when the parent is back, eye does not switch such a host on by itself
+define('ZABBIX_TAG_PARENT_DOWN', 'parent_down');
 
 // What the export must do with the templates of the host: link the missing ones above
 // what the host has got (the usual reconciliation, and the only one which is done by the
