@@ -82,10 +82,6 @@ use Fcntl qw(:flock);
 my $tag_eye = 'eye';
 #tag with the name of the switch the record is connected to
 my $tag_parent = 'parent';
-#tag of the down parent: the host is switched off by the dependency scheme of the
-#zabbix-templates project, eye does not switch such a host back on, the tag is
-#taken away by that scheme when the parent is back
-my $tag_parent_down = 'parent_down';
 #hosts are loaded from zabbix in batches
 use constant ZABBIX_BATCH => 200;
 #"Discovered hosts" ID 5
@@ -650,17 +646,9 @@ if (macros_changed($zbx_host, $macros, \%macro_names)) {
     }
 
 if ($zbx_host->{status} eq 1) {
-    # the mark of the down parent: the host was switched off by the dependency
-    # scheme of the zabbix-templates project, the scheme itself takes the tag
-    # away when the parent is back, eye does not switch such a host on
-    if (zabbix_host_has_tag($zbx_host, $tag_parent_down)) {
-        log_info("Zabbix: host $host->{host} carries the $tag_parent_down tag of the down parent, monitoring stays switched off");
-        }
-    else {
-        log_info("Zabbix: host $host->{host} monitoring is switched back on");
-        $update{status} = 0;
-        $change = 1;
-        }
+    log_info("Zabbix: host $host->{host} monitoring is switched back on");
+    $update{status} = 0;
+    $change = 1;
     }
 
 # the host must be polled at the address of the record: the device moved to another

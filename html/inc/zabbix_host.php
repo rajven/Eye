@@ -495,16 +495,9 @@ function zabbix_record_update($db, $state, $zbx_host, $templates, $macros, $grou
     }
 
     if ((int)$zbx_host['status'] === 1) {
-        // the mark of the down parent: the host was switched off by the dependency
-        // scheme of the zabbix-templates project, the scheme itself takes the mark
-        // away when the parent is back, eye does not switch such a host on
-        if (zabbix_host_has_tag($zbx_host, ZABBIX_TAG_PARENT_DOWN)) {
-            LOG_INFO($db, "Zabbix: host " . $zbx_host['host'] . " carries the " . ZABBIX_TAG_PARENT_DOWN . " mark of the down parent, monitoring stays switched off");
-        } else {
-            $update['status'] = 0;
-            $notes[] = 'monitoring enabled again';
-            $note_types[] = 'status';
-        }
+        $update['status'] = 0;
+        $notes[] = 'monitoring enabled again';
+        $note_types[] = 'status';
     }
 
     // the host must be polled at the address of the record: the device moved to another
