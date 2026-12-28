@@ -179,6 +179,17 @@ if (getPOST("editdevice") !== null && isset($id)) {
     // === СОХРАНЕНИЕ =============================================================
     update_record($db_link, "devices", "id = ?", $new, [$id]);
 
+    // the description of the equipment of a user is the description of the user: the new
+    // note travels to the user only when the user has no note of his own yet or when he
+    // still carries the note which the device held before this change
+    if (!empty($device['user_id']) && !empty($new['description'])) {
+        update_record($db_link, 'user_list',
+            "id = ? AND (description IS NULL OR description = '' OR description = ?)",
+            ['description' => $new['description']],
+            [(int)$device['user_id'], $cur_device['description']]
+        );
+    }
+
     // bindings of the device send their POST names together with the device form
     save_zabbix_device_block($db_link, (int)$id, 'macros');
     save_zabbix_device_block($db_link, (int)$id, 'tags');

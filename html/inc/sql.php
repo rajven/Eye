@@ -893,6 +893,12 @@ function allow_update($db, $table, $action = 'update', $field = '')
             ],
             'device_ports' => [
                 'description' => true
+            ],
+            // the note of the equipment of an abonent is the note of the abonent too: the
+            // page of the user carries it to the device and the page of the device carries
+            // it back, so the operator must be able to write this one field of the device
+            'devices' => [
+                'description' => true
             ]
         ];
 
@@ -905,7 +911,11 @@ function allow_update($db, $table, $action = 'update', $field = '')
         // field beyond the list, so a blind update (the field is not named) and a mass
         // operation do not pass
         static $operator_named_fields_only = [
-            'device_ports' => true
+            'device_ports' => true,
+            // the list of devices is asked by the mass operations and by the api without
+            // the name of a field: the note of the device must not read as a right to
+            // change the whole row of the device
+            'devices' => true
         ];
         if ($field === '') {
             if (isset($operator_named_fields_only[$table])) {

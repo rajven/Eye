@@ -67,6 +67,16 @@ if (getPOST("edituser") !== null) {
         );
     }
 
+    // Описание устройства пользователя идёт вместе с описанием пользователя: устройство
+    // только то, которое принадлежит ему и не занято чужой надписью
+    if (!empty($new["description"])) {
+        update_records($db_link, 'devices',
+            "user_id = ? AND deleted = 0 AND (description IS NULL OR description = '' OR description = ?)",
+            ['description' => $new["description"]],
+            [$id, $user_info["description"]]
+        );
+    }
+
     // Обновление ou_id в user_auth
     update_records($db_link, 'user_auth', 'user_id = ? AND deleted = 0', ['ou_id' => $new["ou_id"]], [$id]);
 
@@ -128,6 +138,7 @@ if (getPOST("showDevice") !== null) {
         $new = [
             'user_id'          => $id,
             'device_name'      => $user_info['login'],
+            'description'      => trim((string)$user_info['description']),
             'device_type'      => 5,
             'ip'               => $auth['ip'],
             'ip_int'           => $auth['ip_int'],
